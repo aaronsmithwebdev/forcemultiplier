@@ -368,7 +368,7 @@ export async function pullStep(id: string) {
           ? funraisinAudiencePage(run.query, run.cursor, 500, run.orgId)
           : report
             ? reportPage(run.query, run.cursor, run.orgId)
-            : sfQuery(run.query, run.cursor, run.orgId),
+            : sfQuery(run.query, run.cursor, run.orgId, 2000),
     );
     if (
       !Array.isArray(page.records) ||

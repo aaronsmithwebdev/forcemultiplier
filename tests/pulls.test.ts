@@ -6,7 +6,7 @@ import { encrypt } from "../lib/security";
 import { pullStep } from "../lib/audiences";
 import { retryablePullError } from "../lib/errors";
 process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
-function fixture(t: any, total: number) {
+function fixture(t: any, total: number, pageSize = 200) {
   let state: any = {
     id: "run",
     audienceId: "audience",
@@ -149,7 +149,7 @@ function fixture(t: any, total: number) {
       throw e;
     }
   });
-  mockMethod(t, globalThis, "fetch", async (url: any) => {
+  mockMethod(t, globalThis, "fetch", async (url: any, init: any) => {
     const u = new URL(url);
     const query = u.searchParams.get("q") || "";
     if (query.includes("WHERE Id IN")) {
@@ -170,7 +170,11 @@ function fixture(t: any, total: number) {
       ? Number(u.pathname.split("page-")[1])
       : 0;
     if (offset === failPage) return Response.json({}, { status: 429 });
-    const count = Math.min(200, total - offset);
+    assert.equal(
+      init.headers["Sforce-Query-Options"],
+      state.query.startsWith("report:") ? "batchSize=200" : "batchSize=2000",
+    );
+    const count = Math.min(pageSize, total - offset);
     const done = offset + count >= total;
     return Response.json({
       done,
@@ -207,11 +211,12 @@ function fixture(t: any, total: number) {
   };
 }
 test("a full pull paginates beyond 2,000 and publishes every unique contact", async (t) => {
-  const f = fixture(t, 2105);
-  let result: any;
-  do {
-    result = await pullStep("run");
-  } while (result.status !== "completed");
+  const f = fixture(t, 2105, 2000);
+  const first = await pullStep("run");
+  assert.equal(first.processed, 2000);
+  assert.equal(first.status, "running");
+  const result = await pullStep("run");
+  assert.equal(result.status, "completed");
   assert.equal(result.processed, 2105);
   assert.equal(f.members.size, 2105);
   assert.equal(result.cursor, null);

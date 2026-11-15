@@ -423,12 +423,13 @@ export async function sfQuery(
   query: string,
   cursor?: string | null,
   orgId?: string,
+  batchSize: 200 | 2000 = 200,
 ) {
   return providerRequest(
     "salesforce",
     cursor ||
       `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(query)}`,
-    {},
+    { headers: { "Sforce-Query-Options": `batchSize=${batchSize}` } },
     orgId ? { externalId: orgId } : undefined,
   );
 }
