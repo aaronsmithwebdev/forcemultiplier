@@ -82,6 +82,17 @@ export function AudienceDetail({ id }: { id: string }) {
     void load().catch((e) => setError(e.message));
   }, [id, offset, search]);
   useEffect(() => {
+    if (
+      !data?.runs.some(
+        (run: any) =>
+          run.background && ["pending", "running"].includes(run.status),
+      )
+    )
+      return;
+    const timer = setInterval(() => void load().catch(() => {}), 5000);
+    return () => clearInterval(timer);
+  }, [id, data?.runs[0]?.status, data?.runs[0]?.processed]);
+  useEffect(() => {
     const timeout = setTimeout(() => {
       setOffset(0);
       setSearch(searchInput.trim());
@@ -101,16 +112,27 @@ export function AudienceDetail({ id }: { id: string }) {
       let run = await api(`audiences/${id}/pull`, "POST");
       setProgress(run);
       let failures = 0;
-      while (!stop.current && run.status !== "completed") {
+      let firstPage = run.background && run.status === "pending";
+      while (
+        !stop.current &&
+        !["completed", "cancelled"].includes(run.status) &&
+        !(run.background && run.status === "paused")
+      ) {
         try {
-          run = await api(`runs/${run.id}/step`, "POST");
+          if (run.background && !firstPage) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            run = await api(`runs/${run.id}`);
+          } else run = await api(`runs/${run.id}/step`, "POST");
+          firstPage = false;
           setProgress(run);
-          setError("");
+          setError(run.error || "");
           failures = 0;
         } catch (cause) {
           failures++;
           if (stop.current) break;
           if (!retryablePullError(cause, failures)) throw cause;
+          if (run.background && (cause as { status?: number }).status === 409)
+            firstPage = false;
           const seconds = Math.min(2 ** failures, 30);
           setError(
             `Pull interrupted. Retrying automatically in ${seconds} seconds…`,
@@ -481,7 +503,11 @@ export function AudienceDetail({ id }: { id: string }) {
               <Button
                 variant="secondary"
                 onClick={() => {
-                  stop.current = true;
+                  if (run.background)
+                    void api(`runs/${run.id}/pause`, "POST").catch((e) =>
+                      setError(e.message),
+                    );
+                  else stop.current = true;
                 }}
               >
                 <Pause size={15} />

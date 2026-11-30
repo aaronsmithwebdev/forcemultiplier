@@ -210,6 +210,8 @@ model PullRun {
   total         Int              @default(0)
   processed     Int              @default(0)
   manualVersion Int              @default(0)
+  background    Boolean          @default(false)
+  pauseRequested Boolean         @default(false)
   error         String?
   leaseUntil    DateTime?
   createdAt     DateTime         @default(now())
@@ -217,6 +219,7 @@ model PullRun {
   members       AudienceMember[]
 
   @@index([audienceId, createdAt])
+  @@index([background, status, createdAt])
   @@schema("forcemultiplier")
 }
 

@@ -15,7 +15,14 @@ import {
 import { db } from "./db";
 import { AppError, publicError, transientError } from "./errors";
 import { connection, sfQuery } from "./providers";
-import { sourceQuery, validatePaths, enrich, reportPage } from "./salesforce";
+import {
+  sourceQuery,
+  validatePaths,
+  enrich,
+  reportPage,
+  audienceContactQuery,
+  queryHasContactProfile,
+} from "./salesforce";
 import { validateQuery } from "./soql";
 import { Prisma } from "@prisma/client";
 import { normalizedEmail } from "./email";
@@ -176,7 +183,7 @@ export async function removeManualMember(id: string, email: string) {
   });
 }
 
-export async function startPull(id: string) {
+export async function startPull(id: string, background = false) {
   const audience = await db.audience.findUnique({ where: { id } });
   if (!audience) throw new AppError("Audience not found.", 404);
   const config = await connection("salesforce");
@@ -188,7 +195,13 @@ export async function startPull(id: string) {
   const existing = await db.pullRun.findFirst({
     where: { audienceId: id, status: { in: ["pending", "running", "paused"] } },
   });
-  if (existing) return existing;
+  if (existing)
+    return background && existing.background && existing.status === "paused"
+      ? db.pullRun.update({
+          where: { id: existing.id },
+          data: { status: "pending", error: null, pauseRequested: false },
+        })
+      : existing;
   let query = audience.query;
   if (audience.sourceType === "funraisin") {
     parseFunraisinAudience(query);
@@ -204,6 +217,8 @@ export async function startPull(id: string) {
       query.startsWith("report:") ? JSON.parse(query.slice(7)).query : query,
     );
     await validatePaths(audience.fields as string[]);
+    if (!query.startsWith("report:"))
+      query = audienceContactQuery(query, audience.fields as string[]);
   }
   try {
     return await db.pullRun.create({
@@ -212,6 +227,7 @@ export async function startPull(id: string) {
         query,
         fields: audience.fields as Prisma.InputJsonValue,
         orgId: audience.orgId,
+        background,
         manualVersion:
           audience.sourceType === "import" ? audience.manualVersion : 0,
       },
@@ -361,6 +377,12 @@ export async function pullStep(id: string) {
     const manualPhase = imported || !!run.cursor?.startsWith("manual:");
     const funraisin = run.query.startsWith("{");
     const report = run.query.startsWith("report:");
+    const directProfile =
+      !manualPhase &&
+      !funraisin &&
+      !report &&
+      queryHasContactProfile(run.query, run.fields as string[]);
+    const fetchStarted = performance.now();
     const page = await pullStage(id, "fetch Salesforce page", () =>
       manualPhase
         ? manualAudiencePage(run)
@@ -368,8 +390,14 @@ export async function pullStep(id: string) {
           ? funraisinAudiencePage(run.query, run.cursor, 500, run.orgId)
           : report
             ? reportPage(run.query, run.cursor, run.orgId)
-            : sfQuery(run.query, run.cursor, run.orgId, 2000),
+            : sfQuery(
+                run.query,
+                run.cursor,
+                run.orgId,
+                directProfile ? 500 : 2000,
+              ),
     );
+    const fetchMs = Math.round(performance.now() - fetchStarted);
     if (
       !Array.isArray(page.records) ||
       typeof page.done !== "boolean" ||
@@ -389,11 +417,12 @@ export async function pullStep(id: string) {
         "This audience exceeds the 150,000-record manual pull limit. Narrow the query; Bulk extraction is a later milestone.",
         422,
       );
+    const profileStarted = performance.now();
     const records: Record<string, any>[] = await pullStage(
       id,
       "enrich Salesforce contacts",
       () =>
-        funraisin || manualPhase
+        funraisin || manualPhase || directProfile
           ? Promise.resolve(page.records)
           : enrich(page.records, run.fields as string[], run.orgId),
     );
@@ -408,6 +437,7 @@ export async function pullStep(id: string) {
         : await pullStage(id, "save Salesforce people", () =>
             saveSalesforcePeople(run.orgId, records),
           );
+    const profileMs = Math.round(performance.now() - profileStarted);
     const bySalesforce = new Map(
       sourcePeople.map((p) => [p.salesforceId, p.id]),
     );
@@ -463,7 +493,8 @@ export async function pullStep(id: string) {
         total += count;
       }
     }
-    return await pullStage(id, "save page", () =>
+    const saveStarted = performance.now();
+    const saved = await pullStage(id, "save page", () =>
       db.$transaction(
         async (tx) => {
           if (
@@ -553,6 +584,18 @@ export async function pullStep(id: string) {
         { maxWait: 15000, timeout: 15000 },
       ),
     );
+    if (process.env.NODE_ENV === "production")
+      console.info("Audience pull page", {
+        runId: id,
+        rows: page.records.length,
+        directProfile,
+        processed,
+        total,
+        fetchMs,
+        profileMs,
+        saveMs: Math.round(performance.now() - saveStarted),
+      });
+    return saved;
   } catch (error) {
     await pullStage(id, "pause run", () =>
       db.pullRun.updateMany({
@@ -566,4 +609,46 @@ export async function pullStep(id: string) {
     );
     throw error;
   }
+}
+
+export async function runBackgroundPulls() {
+  const deadline = Date.now() + 50_000;
+  let pages = 0;
+  // ponytail: one manual pull can use the full minute; rotate runs if concurrent pulls queue.
+  while (Date.now() < deadline) {
+    const run = await db.pullRun.findFirst({
+      where: {
+        background: true,
+        status: { in: ["pending", "running"] },
+        OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!run) break;
+    if (run.pauseRequested) {
+      await db.pullRun.updateMany({
+        where: {
+          id: run.id,
+          pauseRequested: true,
+          background: true,
+          OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+        },
+        data: { status: "paused", pauseRequested: false },
+      });
+      continue;
+    }
+    try {
+      await pullStep(run.id);
+      pages++;
+    } catch (error) {
+      const status = publicError(error).status;
+      if ([429, 503, 504].includes(status))
+        await db.pullRun.updateMany({
+          where: { id: run.id, status: "paused", background: true },
+          data: { status: "pending" },
+        });
+      return { pages, error: publicError(error).error };
+    }
+  }
+  return { pages };
 }

@@ -3,7 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../lib/db";
 import { encrypt } from "../lib/security";
-import { pullStep } from "../lib/audiences";
+import { pullStep, runBackgroundPulls } from "../lib/audiences";
+import { audienceContactQuery } from "../lib/salesforce";
 import { retryablePullError } from "../lib/errors";
 process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
 function fixture(t: any, total: number, pageSize = 200) {
@@ -66,6 +67,10 @@ function fixture(t: any, total: number, pageSize = 200) {
   let failDatabaseOnce = false;
   let failPeopleOnce = false;
   let malformed = false;
+  let pauseAfterPage = false;
+  let detailRequests = 0;
+  let membershipRequests = 0;
+  let requestedBatchSize = "";
   const config: any = {
     provider: "salesforce",
     version: 1,
@@ -110,7 +115,14 @@ function fixture(t: any, total: number, pageSize = 200) {
         personEmail: { createMany: async () => ({ count: 0 }) },
         audience: { findUniqueOrThrow: async () => ({ manualVersion: 0 }) },
         pullRun: {
-          updateMany: update,
+          updateMany: async (args: any) => {
+            const result = await update(args);
+            if (pauseAfterPage && args.data.processed === 200) {
+              state.pauseRequested = true;
+              pauseAfterPage = false;
+            }
+            return result;
+          },
           findUniqueOrThrow: async () => ({ ...state }),
         },
         audienceMember: {
@@ -153,6 +165,7 @@ function fixture(t: any, total: number, pageSize = 200) {
     const u = new URL(url);
     const query = u.searchParams.get("q") || "";
     if (query.includes("WHERE Id IN")) {
+      detailRequests++;
       const ids = [...query.matchAll(/'(003\d{15})'/g)].map((m) => m[1]);
       return Response.json({
         done: true,
@@ -166,13 +179,19 @@ function fixture(t: any, total: number, pageSize = 200) {
         })),
       });
     }
+    membershipRequests++;
+    requestedBatchSize = init.headers["Sforce-Query-Options"];
     const offset = u.pathname.includes("/query/page-")
       ? Number(u.pathname.split("page-")[1])
       : 0;
     if (offset === failPage) return Response.json({}, { status: 429 });
     assert.equal(
       init.headers["Sforce-Query-Options"],
-      state.query.startsWith("report:") ? "batchSize=200" : "batchSize=2000",
+      state.query.startsWith("report:")
+        ? "batchSize=200"
+        : state.query.includes("HasOptedOutOfEmail")
+          ? "batchSize=500"
+          : "batchSize=2000",
     );
     const count = Math.min(pageSize, total - offset);
     const done = offset + count >= total;
@@ -181,6 +200,14 @@ function fixture(t: any, total: number, pageSize = 200) {
       totalSize: malformed ? total + 1 : total,
       records: Array.from({ length: count }, (_, i) => ({
         Id: "003" + String(offset + i).padStart(15, "0"),
+        ...(state.query.includes("HasOptedOutOfEmail")
+          ? {
+              FirstName: "Test",
+              LastName: String(offset + i),
+              Email: "fixture@example.test",
+              HasOptedOutOfEmail: false,
+            }
+          : {}),
       })),
       ...(done
         ? {}
@@ -195,7 +222,13 @@ function fixture(t: any, total: number, pageSize = 200) {
       return state;
     },
     members,
+    get requests() {
+      return { detailRequests, membershipRequests, requestedBatchSize };
+    },
     manualEmails,
+    pauseAfterPage: () => {
+      pauseAfterPage = true;
+    },
     failAt: (page: number) => {
       failPage = page;
     },
@@ -210,6 +243,42 @@ function fixture(t: any, total: number, pageSize = 200) {
     },
   };
 }
+test("profile query keeps membership rules and avoids a second Salesforce read", async (t) => {
+  const f = fixture(t, 450);
+  f.state.query = audienceContactQuery(
+    "SELECT Id FROM Contact WHERE Email != null ORDER BY Id LIMIT 450",
+    ["Account.Name"],
+  );
+  assert.match(f.state.query, /WHERE Email != NULL ORDER BY Id LIMIT 450$/i);
+  assert.match(f.state.query, /Account\.Name/);
+  let run: any;
+  do {
+    run = await pullStep("run");
+  } while (run.status !== "completed");
+  assert.equal(f.members.size, 450);
+  assert.deepEqual(f.requests, {
+    detailRequests: 0,
+    membershipRequests: 3,
+    requestedBatchSize: "batchSize=500",
+  });
+});
+
+test("background worker resumes a saved cursor and honours pause after a page", async (t) => {
+  const f = fixture(t, 450);
+  f.state.background = true;
+  mockMethod(t, db.pullRun, "findFirst", async () =>
+    ["pending", "running"].includes(f.state.status) ? { ...f.state } : null,
+  );
+  f.pauseAfterPage();
+  assert.deepEqual(await runBackgroundPulls(), { pages: 1 });
+  assert.equal(f.state.status, "paused");
+  assert.equal(f.state.processed, 200);
+  f.state.status = "pending";
+  f.state.pauseRequested = false;
+  assert.deepEqual(await runBackgroundPulls(), { pages: 2 });
+  assert.equal(f.state.status, "completed");
+  assert.equal(f.members.size, 450);
+});
 test("a full pull paginates beyond 2,000 and publishes every unique contact", async (t) => {
   const f = fixture(t, 2105, 2000);
   const first = await pullStep("run");

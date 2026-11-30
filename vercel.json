@@ -15,6 +15,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/audience-pulls",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/cleanup",
       "schedule": "* * * * *"
     },

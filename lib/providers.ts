@@ -423,7 +423,7 @@ export async function sfQuery(
   query: string,
   cursor?: string | null,
   orgId?: string,
-  batchSize: 200 | 2000 = 200,
+  batchSize: 200 | 500 | 2000 = 200,
 ) {
   return providerRequest(
     "salesforce",

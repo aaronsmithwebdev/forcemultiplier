@@ -60,6 +60,7 @@ import {
   addManualMember,
   createAudience,
   pullStep,
+  runBackgroundPulls,
   removeManualMember,
   startPull,
   updateAudienceQuery,
@@ -220,6 +221,15 @@ async function handle(
       )
         throw new AppError("Cron authorization failed.", 401);
       return json(await runScheduler());
+    }
+    if (key === "cron/audience-pulls" && method === "GET") {
+      const secret = process.env.CRON_SECRET;
+      if (
+        !secret ||
+        request.headers.get("authorization") !== `Bearer ${secret}`
+      )
+        throw new AppError("Cron authorization failed.", 401);
+      return json(await runBackgroundPulls());
     }
     if (key === "cron/cleanup" && method === "GET") {
       const secret = process.env.CRON_SECRET;
@@ -1107,7 +1117,12 @@ async function handle(
         return json(await updateAudienceQuery(p[1], data.query));
       }
       if (p[2] === "pull" && method === "POST")
-        return json(await startPull(p[1]));
+        return json(
+          await startPull(
+            p[1],
+            Boolean(process.env.CRON_SECRET && process.env.VERCEL),
+          ),
+        );
       if (p[2] === "deliveries" && method === "POST") {
         const data = z
           .object({
@@ -1238,8 +1253,24 @@ async function handle(
     if (p[0] === "deliveries" && p[1] && p[2] === "step" && method === "POST")
       return json(await deliveryStep(p[1]));
     if (p[0] === "runs" && p[1]) {
+      if (p.length === 2 && method === "GET") {
+        const run = await db.pullRun.findUnique({ where: { id: p[1] } });
+        if (!run) throw new AppError("Pull not found.", 404);
+        return json(run);
+      }
       if (p[2] === "step" && method === "POST")
         return json(await pullStep(p[1]));
+      if (p[2] === "pause" && method === "POST") {
+        await db.pullRun.updateMany({
+          where: {
+            id: p[1],
+            background: true,
+            status: { in: ["pending", "running"] },
+          },
+          data: { pauseRequested: true },
+        });
+        return json({ ok: true });
+      }
       if (p[2] === "cancel" && method === "POST") {
         await db.pullRun.updateMany({
           where: { id: p[1], status: { in: ["pending", "running", "paused"] } },

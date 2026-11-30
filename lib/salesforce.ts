@@ -1,4 +1,5 @@
 import { providerRequest, SF_VERSION, sfQuery } from "./providers";
+import { composeQuery, parseQuery } from "@jetstreamapp/soql-parser-js";
 import { AppError } from "./errors";
 import {
   quote,
@@ -27,6 +28,45 @@ export type ObjectMetadata = {
     field: string;
   }[];
 };
+
+const contactProfileFields = [
+  "Id",
+  "FirstName",
+  "LastName",
+  "Email",
+  "HasOptedOutOfEmail",
+];
+type QueryField = NonNullable<
+  ReturnType<typeof validateQuery>["fields"]
+>[number];
+const queryFieldName = (field: QueryField) =>
+  field.type === "FieldRelationship"
+    ? String(field.rawValue).toLowerCase()
+    : "field" in field
+      ? String(field.field).toLowerCase()
+      : "";
+
+export function audienceContactQuery(query: string, fields: string[]) {
+  const parsed = validateQuery(query);
+  const selected = new Set(parsed.fields!.map(queryFieldName));
+  const additions = parseQuery(
+    `SELECT ${[...new Set([...contactProfileFields, ...fields])].join(", ")} FROM Contact`,
+  ).fields!;
+  for (const field of additions) {
+    const name = queryFieldName(field);
+    if (!selected.has(name)) parsed.fields!.push(field);
+    selected.add(name);
+  }
+  const withProfile = composeQuery(parsed);
+  return withProfile.length <= 20_000 ? withProfile : query;
+}
+
+export function queryHasContactProfile(query: string, fields: string[]) {
+  const selected = new Set(validateQuery(query).fields!.map(queryFieldName));
+  return [...contactProfileFields, ...fields].every((field) =>
+    selected.has(field.toLowerCase()),
+  );
+}
 export async function describe(
   object: string,
   externalId?: string,

@@ -2,6 +2,8 @@
 
 **Status:** Phase 1 is implemented but the mirror is off by default. This is the working plan for moving Salesforce Contacts and audience extraction toward Supabase while replacing Constant Contact. The broader product roadmap is the [email marketing platform plan](email-marketing-platform-plan.md); the current mirror's controls and recovery steps are in the [mirror runbook](salesforce-contact-mirror.md).
 
+Audience pulls now request the required Contact fields in the membership query where the saved SOQL permits it, using 500-row REST pages and the existing complete-snapshot checks. Existing ID-only pulls continue to request 2,000-row pages and use separate Contact enrichment; report cross-filters also retain their separate reads. On Vercel with `CRON_SECRET`, new manual pulls continue through the authenticated `cron/audience-pulls` worker after the first page; the browser polls progress and can request a pause after the current page. Other environments retain the browser-driven pull. Production logs record page rows and fetch, profile, and save times without Contact values. Compare real 20,000–50,000-contact runs before raising the page size or routing audiences through the mirror. The mirror and Bulk API cutovers remain gated by the parity and freshness checks below.
+
 ## Target design
 
 Salesforce remains the CRM source of truth. Supabase holds a private, org-scoped copy of the Contact fields the application needs. A scheduled sync applies changed Contacts and deletions, with full reconciliation after a gap or permission change. An audience still has a saved definition and a complete, immutable membership snapshot for campaign review. The source of its membership depends on its criteria:
