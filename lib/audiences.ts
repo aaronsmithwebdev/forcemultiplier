@@ -606,6 +606,7 @@ export async function pullStep(id: string) {
       code?: string;
       cause?: { code?: string };
       meta?: { error?: unknown; modelName?: unknown };
+      peopleSavePhase?: string;
     };
     const reported = publicError(error);
     const code = String(failure?.code || failure?.cause?.code || "")
@@ -614,13 +615,31 @@ export async function pullStep(id: string) {
     const model = String(failure?.meta?.modelName || "")
       .replace(/[^a-zA-Z0-9_]/g, "")
       .slice(0, 30);
-    const timeout =
+    const reason =
       typeof failure?.meta?.error === "string"
-        ? /timeout for this transaction was (\d+) ms, however (\d+) ms passed/i.exec(
-            failure.meta.error,
-          )
-        : null;
-    const detail = [code, model, timeout && `${timeout[1]}/${timeout[2]} ms`]
+        ? failure.meta.error
+        : error instanceof Error
+          ? error.message
+          : "";
+    const timeout =
+      /timeout for this transaction was (\d+) ms, however (\d+) ms passed/i.exec(
+        reason,
+      );
+    const phase =
+      code === "P2028"
+        ? failure.peopleSavePhase ||
+          (/expired transaction/i.test(reason)
+            ? "expired"
+            : /Transaction not found/i.test(reason)
+              ? "not found"
+              : "other")
+        : "";
+    const detail = [
+      code,
+      phase,
+      model,
+      timeout && `${timeout[1]}/${timeout[2]} ms`,
+    ]
       .filter(Boolean)
       .join(", ");
     await pullStage(id, "pause run", () =>

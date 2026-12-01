@@ -416,7 +416,7 @@ test("a repeated person-save failure records its stage and safe code", async (t)
   assert.equal(f.state.status, "paused");
   assert.match(
     f.state.error,
-    /Stage: save Salesforce people \(P2028, Person, 30000\/30123 ms\)/,
+    /Stage: save Salesforce people \(P2028, save, Person, 30000\/30123 ms\)/,
   );
   assert.equal(f.state.processed, 0);
   assert.equal(f.members.size, 0);
