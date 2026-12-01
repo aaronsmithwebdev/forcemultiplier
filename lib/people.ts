@@ -32,7 +32,7 @@ export async function saveSalesforcePeople(
         await lockPeople(store, orgId);
         return saveSalesforcePeople(orgId, records, store);
       },
-      { timeout: 15000 },
+      { timeout: 30000 },
     );
   const unique = [...new Map(records.map((r) => [r.Id, r])).values()];
   for (const r of unique)

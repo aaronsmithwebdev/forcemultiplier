@@ -346,7 +346,7 @@ async function manualAudiencePage(run: PullRun) {
 }
 
 export async function pullStep(id: string) {
-  const lease = new Date(Date.now() + 90000);
+  const lease = new Date(Date.now() + 180000);
   const acquired = await pullStage(id, "claim run", () =>
     db.pullRun.updateMany({
       where: {
