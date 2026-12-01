@@ -108,6 +108,11 @@ function fixture(t: any, total: number, pageSize = 200) {
             failPeopleRemaining--;
             throw Object.assign(new Error("Transaction expired"), {
               code: "P2028",
+              meta: {
+                modelName: "Person",
+                error:
+                  "The timeout for this transaction was 30000 ms, however 30123 ms passed.",
+              },
             });
           }
           return salesforcePeopleFixture(sql);
@@ -409,7 +414,10 @@ test("a repeated person-save failure records its stage and safe code", async (t)
   f.failPeopleTwice();
   await assert.rejects(pullStep("run"), /Transaction expired/);
   assert.equal(f.state.status, "paused");
-  assert.match(f.state.error, /Stage: save Salesforce people \(P2028\)/);
+  assert.match(
+    f.state.error,
+    /Stage: save Salesforce people \(P2028, Person, 30000\/30123 ms\)/,
+  );
   assert.equal(f.state.processed, 0);
   assert.equal(f.members.size, 0);
 });
