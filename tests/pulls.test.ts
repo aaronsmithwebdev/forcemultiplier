@@ -65,7 +65,7 @@ function fixture(t: any, total: number, pageSize = 200) {
   );
   let failPage = -1;
   let failDatabaseOnce = false;
-  let failPeopleOnce = false;
+  let failPeopleRemaining = 0;
   let malformed = false;
   let pauseAfterPage = false;
   let detailRequests = 0;
@@ -104,8 +104,8 @@ function fixture(t: any, total: number, pageSize = 200) {
       return await fn({
         $executeRaw: async () => 0,
         $queryRaw: async (sql: any) => {
-          if (failPeopleOnce) {
-            failPeopleOnce = false;
+          if (failPeopleRemaining) {
+            failPeopleRemaining--;
             throw Object.assign(new Error("Transaction expired"), {
               code: "P2028",
             });
@@ -236,7 +236,10 @@ function fixture(t: any, total: number, pageSize = 200) {
       failDatabaseOnce = true;
     },
     failPeopleOnce: () => {
-      failPeopleOnce = true;
+      failPeopleRemaining = 1;
+    },
+    failPeopleTwice: () => {
+      failPeopleRemaining = 2;
     },
     malform: () => {
       malformed = true;
@@ -399,6 +402,16 @@ test("a timed-out person save retries without losing the pull cursor", async (t)
   assert.equal(f.members.size, 200);
   assert.equal(logged[1].stage, "save Salesforce people");
   assert.equal(logged[1].retry, true);
+});
+test("a repeated person-save failure records its stage and safe code", async (t) => {
+  const f = fixture(t, 200);
+  mockMethod(t, console, "error", () => {});
+  f.failPeopleTwice();
+  await assert.rejects(pullStep("run"), /Transaction expired/);
+  assert.equal(f.state.status, "paused");
+  assert.match(f.state.error, /Stage: save Salesforce people \(P2028\)/);
+  assert.equal(f.state.processed, 0);
+  assert.equal(f.members.size, 0);
 });
 test("pull retries temporary request failures but stops on permanent errors", () => {
   assert.equal(retryablePullError({ status: 500 }, 1), true);

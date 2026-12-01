@@ -281,7 +281,11 @@ async function pullStage<T>(
                 }
               : String(error),
         });
-      if (!retry) throw error;
+      if (!retry) {
+        if (error instanceof Error && Object.isExtensible(error))
+          (error as Error & { pullStage?: string }).pullStage = stage;
+        throw error;
+      }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
@@ -597,12 +601,24 @@ export async function pullStep(id: string) {
       });
     return saved;
   } catch (error) {
+    const failure = error as {
+      pullStage?: string;
+      code?: string;
+      cause?: { code?: string };
+    };
+    const reported = publicError(error);
+    const code = String(failure?.code || failure?.cause?.code || "")
+      .replace(/[^a-zA-Z0-9_]/g, "")
+      .slice(0, 30);
     await pullStage(id, "pause run", () =>
       db.pullRun.updateMany({
         where: { id, leaseUntil: lease, status: "running" },
         data: {
           status: "paused",
-          error: publicError(error).error,
+          error:
+            reported.status >= 500 && failure?.pullStage
+              ? `${reported.error} Stage: ${failure.pullStage}${code ? ` (${code})` : ""}.`
+              : reported.error,
           leaseUntil: null,
         },
       }),
