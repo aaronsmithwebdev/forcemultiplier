@@ -67,7 +67,11 @@ import {
   updateAudienceFields,
   updateAudienceExclusions,
 } from "@/lib/audiences";
-import { deliveryStep, startDelivery } from "@/lib/deliveries";
+import {
+  deliveryStep,
+  runBackgroundDeliveries,
+  startDelivery,
+} from "@/lib/deliveries";
 import { resendStatus } from "@/lib/resend";
 import { receiveResendWebhook } from "@/lib/resend-webhooks";
 import {
@@ -230,6 +234,15 @@ async function handle(
       )
         throw new AppError("Cron authorization failed.", 401);
       return json(await runBackgroundPulls());
+    }
+    if (key === "cron/deliveries" && method === "GET") {
+      const secret = process.env.CRON_SECRET;
+      if (
+        !secret ||
+        request.headers.get("authorization") !== `Bearer ${secret}`
+      )
+        throw new AppError("Cron authorization failed.", 401);
+      return json(await runBackgroundDeliveries());
     }
     if (key === "cron/cleanup" && method === "GET") {
       const secret = process.env.CRON_SECRET;
@@ -1250,8 +1263,31 @@ async function handle(
       if (p[2] === "run" && method === "POST")
         return json(await runScheduleNow(p[1]), 201);
     }
-    if (p[0] === "deliveries" && p[1] && p[2] === "step" && method === "POST")
-      return json(await deliveryStep(p[1]));
+    if (p[0] === "deliveries" && p[1]) {
+      if (p.length === 2 && method === "GET")
+        return json(
+          await db.deliveryRun.findUniqueOrThrow({
+            where: { id: p[1] },
+            select: {
+              id: true,
+              background: true,
+              status: true,
+              listName: true,
+              total: true,
+              processed: true,
+              submitted: true,
+              skipped: true,
+              failed: true,
+              removed: true,
+              activityId: true,
+              activityProgress: true,
+              error: true,
+            },
+          }),
+        );
+      if (p[2] === "step" && method === "POST")
+        return json(await deliveryStep(p[1]));
+    }
     if (p[0] === "runs" && p[1]) {
       if (p.length === 2 && method === "GET") {
         const run = await db.pullRun.findUnique({ where: { id: p[1] } });

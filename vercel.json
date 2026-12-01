@@ -19,6 +19,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/cron/deliveries",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/cleanup",
       "schedule": "* * * * *"
     },

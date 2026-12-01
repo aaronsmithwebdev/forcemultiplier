@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { db } from "./db";
 import { normalizedEmail } from "./email";
-import { AppError, publicError } from "./errors";
+import { AppError, publicError, transientError } from "./errors";
 import { connection, providerRequest } from "./providers";
 
 const active = ["pending", "running", "paused", "reconciling"];
@@ -285,7 +285,12 @@ export async function startDelivery(
     listId,
     requestedMappings,
   );
-  return createDelivery(audienceId, source.id, destination);
+  return createDelivery(
+    audienceId,
+    source.id,
+    destination,
+    Boolean(process.env.CRON_SECRET && process.env.VERCEL),
+  );
 }
 
 export async function startScheduledDelivery(
@@ -311,6 +316,7 @@ async function createDelivery(
   audienceId: string,
   sourceRunId: string,
   destination: Destination,
+  background = false,
 ) {
   const total = await db.audienceMember.count({
     where: { runId: sourceRunId },
@@ -376,6 +382,7 @@ async function createDelivery(
         listId: destination.listId,
         listName: destination.listName,
         managedListId: managedList.id,
+        background,
         mappings: destination.mappings as unknown as Prisma.InputJsonValue,
         total,
       },
@@ -475,8 +482,10 @@ export async function deliveryStep(id: string) {
       409,
     );
   }
+  let background = false;
   try {
     let run = await db.deliveryRun.findUniqueOrThrow({ where: { id } });
+    background = run.background;
     const config = await connection("constant-contact");
     if (!config.tokens || config.externalId !== run.accountId)
       throw new AppError(
@@ -639,16 +648,54 @@ export async function deliveryStep(id: string) {
     });
     return db.deliveryRun.findUniqueOrThrow({ where: { id: run.id } });
   } catch (error) {
+    const retry =
+      background &&
+      (transientError(error) ||
+        (error instanceof AppError && error.status === 429));
     await db.deliveryRun.updateMany({
       where: { id, leaseUntil: lease, status: { in: active } },
       data: {
-        status: "paused",
-        error: publicError(error).error,
+        ...(retry ? {} : { status: "paused" }),
+        error: retry
+          ? "Temporary provider or network issue. Retrying automatically."
+          : publicError(error).error,
         leaseUntil: null,
       },
     });
     throw error;
   }
+}
+
+export async function runBackgroundDeliveries() {
+  const deadline = Date.now() + 50_000;
+  let steps = 0;
+  // ponytail: one active delivery can use the full minute; add queue fairness if simultaneous sends become common.
+  while (Date.now() < deadline) {
+    const run = await db.deliveryRun.findFirst({
+      where: {
+        background: true,
+        status: { in: ["pending", "running", "reconciling"] },
+        OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+      },
+      orderBy: { createdAt: "asc" },
+    });
+    if (!run) break;
+    try {
+      const next = await deliveryStep(run.id);
+      steps++;
+      if (next.activityId)
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+    } catch (error) {
+      if (error instanceof AppError && error.status === 409) continue;
+      console.error("Background delivery step failed", {
+        runId: run.id,
+        code: (error as { code?: unknown })?.code,
+        status: publicError(error).status,
+      });
+      return { steps, error: publicError(error).error };
+    }
+  }
+  return { steps };
 }
 
 async function finishActivity(
@@ -883,10 +930,23 @@ async function reconcileStep(
       })
     : null;
   if (!run.reconcileScannedAt) {
+    const started = performance.now();
+    if (process.env.NODE_ENV === "production")
+      console.info("Delivery list page started", {
+        runId: run.id,
+        hasCursor: Boolean(run.reconcileCursor),
+      });
     const path =
       run.reconcileCursor ||
       `/v3/contacts?lists=${encodeURIComponent(run.listId)}&status=all&limit=500`;
     const page = await providerRequest("constant-contact", path);
+    const fetchMs = Math.round(performance.now() - started);
+    if (process.env.NODE_ENV === "production")
+      console.info("Delivery list page fetched", {
+        runId: run.id,
+        rows: page?.contacts?.length,
+        fetchMs,
+      });
     if (!Array.isArray(page?.contacts))
       throw new AppError(
         "Constant Contact returned an incomplete list page. No contacts were removed.",
@@ -996,6 +1056,13 @@ async function reconcileStep(
         where: { id: run.id, leaseUntil: lease },
         data: { reconcileCursor: next, leaseUntil: null },
       });
+      if (process.env.NODE_ENV === "production")
+        console.info("Delivery list page saved", {
+          runId: run.id,
+          rows: page.contacts.length,
+          fetchMs,
+          elapsedMs: Math.round(performance.now() - started),
+        });
       return db.deliveryRun.findUniqueOrThrow({ where: { id: run.id } });
     }
     await db.$transaction([
@@ -1022,6 +1089,13 @@ async function reconcileStep(
         : []),
     ]);
     await recordMissingContacts(run);
+    if (process.env.NODE_ENV === "production")
+      console.info("Delivery list scan completed", {
+        runId: run.id,
+        rows: page.contacts.length,
+        fetchMs,
+        elapsedMs: Math.round(performance.now() - started),
+      });
     if (
       !managedList.initializedAt &&
       !previousDelivery &&

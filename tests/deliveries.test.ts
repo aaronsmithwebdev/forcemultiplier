@@ -7,6 +7,7 @@ import {
   managedContactRows,
   prepareContact,
   activityIssues,
+  runBackgroundDeliveries,
   startDelivery,
 } from "../lib/deliveries";
 import { encrypt } from "../lib/security";
@@ -297,14 +298,21 @@ test("a delivery excludes every contact sharing an excluded email and commits on
     expiresAt: new Date(Date.now() + 3600000),
   }));
   let payload: any;
+  let postCount = 0;
+  let timeoutOnce = false;
   mockMethod(t, globalThis, "fetch", async (_url: any, init: any) => {
     if (init?.method === "POST") {
+      postCount++;
       payload = JSON.parse(init.body);
       return Response.json({
         activity_id: "22222222-2222-4222-8222-222222222222",
         state: "initialized",
         percent_done: 1,
       });
+    }
+    if (timeoutOnce) {
+      timeoutOnce = false;
+      throw new DOMException("Timed out", "TimeoutError");
     }
     return Response.json({
       state: "completed",
@@ -322,11 +330,42 @@ test("a delivery excludes every contact sharing an excluded email and commits on
       first_name: "Keep",
     },
   ]);
-  const imported = await deliveryStep("delivery");
-  assert.equal(imported.status, "reconciling");
-  assert.equal(imported.processed, 6);
-  assert.equal(imported.submitted, 1);
-  assert.equal(imported.skipped, 5);
+  state.background = true;
+  state.leaseUntil = new Date(Date.now() - 1000);
+  let queued = true;
+  mockMethod(t, db.deliveryRun, "findFirst", async ({ where }: any) => {
+    assert.equal(where.background, true);
+    if (!queued) return null;
+    queued = false;
+    return { ...state };
+  });
+  timeoutOnce = true;
+  const interrupted = await runBackgroundDeliveries();
+  assert.equal(interrupted.steps, 0);
+  assert.equal(state.status, "running");
+  assert.equal(state.leaseUntil, null);
+  assert.equal(postCount, 1);
+  queued = true;
+  const resumed = await runBackgroundDeliveries();
+  assert.equal(resumed.steps, 1);
+  assert.equal(state.status, "reconciling");
+  assert.equal(state.processed, 6);
+  assert.equal(state.submitted, 1);
+  assert.equal(state.skipped, 5);
+  assert.equal(postCount, 1);
+  state.reconcileScannedAt = new Date();
+  state.leaseUntil = new Date(Date.now() - 1000);
+  queued = true;
+  mockMethod(t, db.managedList, "findUniqueOrThrow", async () => ({
+    id: "managed",
+    initializedAt: new Date(),
+  }));
+  mockMethod(t, db.managedList, "updateMany", async () => ({ count: 1 }));
+  mockMethod(t, db.managedListMember, "findMany", async () => []);
+  const finished = await runBackgroundDeliveries();
+  assert.equal(finished.steps, 1);
+  assert.equal(state.status, "completed");
+  assert.equal(postCount, 1);
 });
 
 test("list reconciliation tracks desired contacts and preserves unrelated members", () => {

@@ -126,6 +126,7 @@ model DeliveryRun {
   managedListId      String?
   managedList        ManagedList?    @relation(fields: [managedListId], references: [id], onDelete: SetNull)
   status             String          @default("pending")
+  background         Boolean         @default(false)
   cursor             String?
   activityId         String?
   activityKind       String?
@@ -146,6 +147,7 @@ model DeliveryRun {
   finishedAt         DateTime?
 
   @@index([audienceId, createdAt])
+  @@index([background, status, createdAt])
   @@schema("forcemultiplier")
 }
 

@@ -82,16 +82,25 @@ export function AudienceDetail({ id }: { id: string }) {
     void load().catch((e) => setError(e.message));
   }, [id, offset, search]);
   useEffect(() => {
-    if (
-      !data?.runs.some(
-        (run: any) =>
-          run.background && ["pending", "running"].includes(run.status),
-      )
-    )
-      return;
+    const pulling = data?.runs.some(
+      (run: any) =>
+        run.background && ["pending", "running"].includes(run.status),
+    );
+    const delivering = data?.deliveries.some(
+      (run: any) =>
+        run.background &&
+        ["pending", "running", "reconciling"].includes(run.status),
+    );
+    if (!pulling && !delivering) return;
     const timer = setInterval(() => void load().catch(() => {}), 5000);
     return () => clearInterval(timer);
-  }, [id, data?.runs[0]?.status, data?.runs[0]?.processed]);
+  }, [
+    id,
+    data?.runs[0]?.status,
+    data?.runs[0]?.processed,
+    data?.deliveries[0]?.status,
+    data?.deliveries[0]?.processed,
+  ]);
   useEffect(() => {
     const timeout = setTimeout(() => {
       setOffset(0);
@@ -250,15 +259,35 @@ export function AudienceDetail({ id }: { id: string }) {
         }));
       setDialog("");
       setDelivery(current);
-      while (
-        !stop.current &&
-        ["pending", "running", "paused", "reconciling"].includes(current.status)
-      ) {
-        current = await api(`deliveries/${current.id}/step`, "POST");
-        setDelivery(current);
-        if (current.activityId)
-          await new Promise((resolve) => setTimeout(resolve, 1200));
+      if (current.background) {
+        if (current.status === "paused") {
+          current = await api(`deliveries/${current.id}/step`, "POST");
+          setDelivery(current);
+        } else if (current.status === "pending")
+          void api(`deliveries/${current.id}/step`, "POST").catch(() => {});
+        while (
+          !stop.current &&
+          ["pending", "running", "reconciling"].includes(current.status)
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          current = await api(`deliveries/${current.id}`);
+          setDelivery(current);
+        }
+      } else {
+        while (
+          !stop.current &&
+          ["pending", "running", "paused", "reconciling"].includes(
+            current.status,
+          )
+        ) {
+          current = await api(`deliveries/${current.id}/step`, "POST");
+          setDelivery(current);
+          if (current.activityId)
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
       }
+      if (current.status === "paused")
+        throw new Error(current.error || "Delivery paused. Review the error.");
       setMessage(
         current.status === "completed"
           ? `${current.submitted.toLocaleString()} contacts were sent to ${current.listName}; ${current.removed.toLocaleString()} stale memberships were removed.`
@@ -402,7 +431,10 @@ export function AudienceDetail({ id }: { id: string }) {
     ["pending", "running", "paused", "reconciling"].includes(r.status),
   );
   const run = busy ? progress : active;
-  const sendingRun = delivery || activeDelivery;
+  const sendingRun =
+    data.deliveries.find((r: any) => r.id === delivery?.id) ||
+    activeDelivery ||
+    delivery;
   const manualChangesPending =
     data.manualVersion !== (data.completeRun?.manualVersion ?? 0);
   const schedule = data.schedule;
