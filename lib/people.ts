@@ -26,25 +26,14 @@ export async function saveSalesforcePeople(
   tx: Store = db,
 ): Promise<Person[]> {
   if (!records.length) return [];
-  if (tx === db) {
-    let phase = "lock";
-    try {
-      return await db.$transaction(
-        async (store) => {
-          await lockPeople(store, orgId);
-          phase = "save";
-          const people = await saveSalesforcePeople(orgId, records, store);
-          phase = "commit";
-          return people;
-        },
-        { timeout: 30000 },
-      );
-    } catch (error) {
-      if (error instanceof Error && Object.isExtensible(error))
-        (error as Error & { peopleSavePhase?: string }).peopleSavePhase = phase;
-      throw error;
-    }
-  }
+  if (tx === db)
+    return db.$transaction(
+      async (store) => {
+        await lockPeople(store, orgId);
+        return saveSalesforcePeople(orgId, records, store);
+      },
+      { maxWait: 15000, timeout: 30000 },
+    );
   const unique = [...new Map(records.map((r) => [r.Id, r])).values()];
   for (const r of unique)
     if (

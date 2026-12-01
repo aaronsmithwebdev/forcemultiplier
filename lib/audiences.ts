@@ -605,43 +605,11 @@ export async function pullStep(id: string) {
       pullStage?: string;
       code?: string;
       cause?: { code?: string };
-      meta?: { error?: unknown; modelName?: unknown };
-      peopleSavePhase?: string;
     };
     const reported = publicError(error);
     const code = String(failure?.code || failure?.cause?.code || "")
       .replace(/[^a-zA-Z0-9_]/g, "")
       .slice(0, 30);
-    const model = String(failure?.meta?.modelName || "")
-      .replace(/[^a-zA-Z0-9_]/g, "")
-      .slice(0, 30);
-    const reason =
-      typeof failure?.meta?.error === "string"
-        ? failure.meta.error
-        : error instanceof Error
-          ? error.message
-          : "";
-    const timeout =
-      /timeout for this transaction was (\d+) ms, however (\d+) ms passed/i.exec(
-        reason,
-      );
-    const phase =
-      code === "P2028"
-        ? failure.peopleSavePhase ||
-          (/expired transaction/i.test(reason)
-            ? "expired"
-            : /Transaction not found/i.test(reason)
-              ? "not found"
-              : "other")
-        : "";
-    const detail = [
-      code,
-      phase,
-      model,
-      timeout && `${timeout[1]}/${timeout[2]} ms`,
-    ]
-      .filter(Boolean)
-      .join(", ");
     await pullStage(id, "pause run", () =>
       db.pullRun.updateMany({
         where: { id, leaseUntil: lease, status: "running" },
@@ -649,7 +617,7 @@ export async function pullStep(id: string) {
           status: "paused",
           error:
             reported.status >= 500 && failure?.pullStage
-              ? `${reported.error} Stage: ${failure.pullStage}${detail ? ` (${detail})` : ""}.`
+              ? `${reported.error} Stage: ${failure.pullStage}${code ? ` (${code})` : ""}.`
               : reported.error,
           leaseUntil: null,
         },
