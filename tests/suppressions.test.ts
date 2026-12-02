@@ -7,8 +7,10 @@ import {
   salesforceMatches,
   salesforceOptOutQuery,
   salesforceOptOutRows,
+  runSalesforceSuppressionSync,
 } from "../lib/suppressions";
 import { receiveResendWebhook } from "../lib/resend-webhooks";
+import { encrypt } from "../lib/security";
 
 function mockMethod(t: any, target: any, name: string, fn: any) {
   const original = target[name];
@@ -138,7 +140,7 @@ test("Salesforce opt-out scans use a bounded watermark", () => {
   assert.match(query, /ORDER BY SystemModstamp, Id$/);
 });
 
-test("Salesforce email matching exposes ambiguity", () => {
+test("Salesforce email matching retains every Contact sharing an address", () => {
   const matches = salesforceMatches([
     {
       Id: "003000000000000001",
@@ -158,6 +160,126 @@ test("Salesforce email matching exposes ambiguity", () => {
   ]);
   assert.equal(matches.get("one@example.com")?.length, 2);
   assert.equal(matches.get("two@example.com")?.length, 1);
+});
+
+test("opt-out sync resolves shared emails when any Contact is opted out, including old ambiguous results", async (t) => {
+  const key = process.env.APP_ENCRYPTION_KEY;
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+  t.after(() => {
+    if (key === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = key;
+  });
+  const events: any[] = [
+    "queued",
+    "ambiguous",
+    "ambiguous",
+    "queued",
+    "queued",
+  ].map((status, index) => ({
+    id: `event-${index}`,
+    email: `person${index}@example.org`,
+    status,
+    error: status === "ambiguous" ? "Multiple Contacts" : null,
+    salesforceId: null,
+    processedAt: null,
+    attempts: 0,
+  }));
+  const records = [
+    [false, true],
+    [true, false],
+    [false, false],
+    [],
+    [false],
+  ].flatMap((flags, index) =>
+    flags.map((HasOptedOutOfEmail, duplicate) => ({
+      Id: `0030000000000000${index}${duplicate}`,
+      Email: events[index].email,
+      HasOptedOutOfEmail,
+    })),
+  );
+  const sync = { enabled: true, orgId: "org-1", leaseUntil: null };
+  mockMethod(t, db.connection, "findUnique", async () => ({
+    externalId: sync.orgId,
+    instanceUrl: "https://org.my.salesforce.com",
+    tokens: encrypt(
+      JSON.stringify({ accessToken: "test", refreshToken: "test" }),
+    ),
+    expiresAt: new Date(Date.now() + 3600000),
+  }));
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "findUniqueOrThrow",
+    async () => sync,
+  );
+  mockMethod(t, db.salesforceSuppressionSync, "findUnique", async () => sync);
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "updateMany",
+    async ({ data }: any) => {
+      Object.assign(sync, data);
+      return { count: 1 };
+    },
+  );
+  mockMethod(t, db.salesforceSuppressionSync, "update", async () => sync);
+  mockMethod(t, db.suppression, "createMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppression, "updateMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppressionEvent, "createMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppressionEvent, "findMany", async ({ where }: any) =>
+    events.filter((event) => where.status.in.includes(event.status)),
+  );
+  mockMethod(t, db.suppressionEvent, "update", async ({ where, data }: any) => {
+    const event = events.find((event) => event.id === where.id)!;
+    Object.assign(event, data);
+    return event;
+  });
+  mockMethod(t, db, "$queryRaw", async () => []);
+  mockMethod(t, db, "$transaction", async (operations: any[]) =>
+    Promise.all(operations),
+  );
+  const writes: any[] = [];
+  mockMethod(t, globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      writes.push(...body.records);
+      return Response.json(body.records.map(() => ({ success: true })));
+    }
+    const query = new URL(url).searchParams.get("q")!;
+    return Response.json({
+      done: true,
+      records: query.includes("WHERE Email IN") ? records : [],
+    });
+  });
+
+  assert.deepEqual(await runSalesforceSuppressionSync(), { ran: true });
+  assert.deepEqual(
+    events.map((event) => event.status),
+    [
+      "already_opted_out",
+      "already_opted_out",
+      "ambiguous",
+      "unmatched",
+      "written",
+    ],
+  );
+  for (const event of events.slice(0, 2)) {
+    assert.equal(event.error, null);
+    assert.equal(
+      event.salesforceId,
+      records.find(
+        (record) => record.Email === event.email && record.HasOptedOutOfEmail,
+      )!.Id,
+    );
+    assert.ok(event.processedAt instanceof Date);
+  }
+  assert.deepEqual(writes, [
+    {
+      attributes: { type: "Contact" },
+      Id: records.at(-1)!.Id,
+      HasOptedOutOfEmail: true,
+    },
+  ]);
 });
 
 test("Salesforce opt-outs retain observed time and direction", () => {

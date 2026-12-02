@@ -455,7 +455,9 @@ export function Suppressions() {
                             : ""
                       }
                     >
-                      {event.status.replaceAll("_", " ")}
+                      {event.status === "already_opted_out"
+                        ? "Opted out"
+                        : event.status.replaceAll("_", " ")}
                     </Badge>
                     {event.error && <small>{event.error}</small>}
                   </td>

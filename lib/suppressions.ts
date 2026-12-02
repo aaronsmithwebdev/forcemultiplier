@@ -453,11 +453,15 @@ async function matchOutbound(orgId: string) {
     where: {
       orgId,
       direction: TO_SALESFORCE,
-      status: "queued",
+      status: { in: ["queued", "ambiguous"] },
       email: { not: null },
       availableAt: { lte: new Date() },
     },
-    orderBy: { recordedAt: "asc" },
+    orderBy: [
+      { status: "desc" },
+      { processedAt: "asc" },
+      { recordedAt: "asc" },
+    ],
     take: 100,
   });
   if (!events.length) return;
@@ -471,7 +475,9 @@ async function matchOutbound(orgId: string) {
   await db.$transaction(
     events.map((event) => {
       const records = matches.get(event.email!) ?? [];
-      const record = records.length === 1 ? records[0] : null;
+      const record =
+        records.find((record) => record.HasOptedOutOfEmail === true) ??
+        (records.length === 1 ? records[0] : null);
       return db.suppressionEvent.update({
         where: { id: event.id },
         data: !record
