@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Button, Heading, Loading, Notice } from "./common";
 
 type Category = {
@@ -41,6 +41,7 @@ export function Preferences() {
   const [state, setState] = useState<State | null>(null);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<ContactState | null>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -222,6 +223,7 @@ export function Preferences() {
                   type="button"
                   aria-label={`Edit ${category.title}`}
                   onClick={() => {
+                    titleInput.current?.focus();
                     setEditing(category.id);
                     setTitle(category.title);
                     setDescription(category.description);
@@ -233,56 +235,55 @@ export function Preferences() {
             ))}
           </ul>
         ) : (
-          <p className="preference-empty">
-            No categories yet. Add the first one below.
-          </p>
+          <p className="preference-empty">No categories yet.</p>
         )}
-        <form
-          className="preference-category-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveCategory();
-          }}
-        >
-          <h3>{editing ? "Edit category" : "Add a category"}</h3>
-          <label>
-            Title{" "}
-            <input
-              required
-              maxLength={120}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </label>
-          <label>
-            Short description{" "}
-            <input
-              required
-              maxLength={300}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </label>
-          <div className="preference-actions">
-            <Button disabled={busy}>
-              {editing ? "Save changes" : "Add category"}
-            </Button>
-            {editing && (
-              <button
-                className="button ghost"
-                type="button"
-                onClick={() => {
-                  setEditing("");
-                  setTitle("");
-                  setDescription("");
-                }}
-              >
-                Cancel
-              </button>
-            )}
-          </div>
-        </form>
       </section>
+      <form
+        className="card preference-card preference-category-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void saveCategory();
+        }}
+      >
+        <h2>{editing ? "Edit category" : "Add a category"}</h2>
+        <label>
+          Title{" "}
+          <input
+            required
+            ref={titleInput}
+            maxLength={120}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        </label>
+        <label>
+          Short description{" "}
+          <input
+            required
+            maxLength={300}
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
+        </label>
+        <div className="preference-actions">
+          <Button disabled={busy}>
+            {editing ? "Save changes" : "Add category"}
+          </Button>
+          {editing && (
+            <button
+              className="button ghost"
+              type="button"
+              onClick={() => {
+                setEditing("");
+                setTitle("");
+                setDescription("");
+              }}
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      </form>
       <section className="card preference-card preference-individual">
         <div className="preference-card-heading">
           <h2>Individual preferences</h2>

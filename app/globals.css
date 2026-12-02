@@ -2865,6 +2865,7 @@ td strong {
 }
 .preferences-heading,
 .preferences-page > .notice,
+.preference-individual,
 .preference-bulk,
 .preference-activity {
   grid-column: 1 / -1;
@@ -2886,7 +2887,8 @@ td strong {
   gap: 12px;
   margin-bottom: 7px;
 }
-.preference-card-heading h2 {
+.preference-card-heading h2,
+.preference-category-form h2 {
   font-size: 18px;
 }
 .preference-card-heading > span {
@@ -2933,9 +2935,6 @@ td strong {
 .preference-category-form {
   display: grid;
   gap: 14px;
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
 }
 .preference-actions {
   display: flex;
@@ -3036,10 +3035,6 @@ td strong {
 @media (max-width: 1000px) {
   .preferences-page {
     grid-template-columns: 1fr;
-  }
-  .preference-categories,
-  .preference-individual {
-    grid-column: 1 / -1;
   }
 }
 @media (max-width: 650px) {
