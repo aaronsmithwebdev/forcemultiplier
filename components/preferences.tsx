@@ -41,6 +41,8 @@ export function Preferences() {
   const [state, setState] = useState<State | null>(null);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<ContactState | null>(null);
+  const contactDialog = useRef<HTMLDialogElement>(null);
+  const [contactEmail, setContactEmail] = useState("");
   const titleInput = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState("");
   const [title, setTitle] = useState("");
@@ -125,6 +127,9 @@ export function Preferences() {
   }
 
   async function openContact(email: string) {
+    setSelected(null);
+    setContactEmail(email);
+    contactDialog.current?.showModal();
     await run(async () => {
       setSelected(
         await api(`preferences/contact?email=${encodeURIComponent(email)}`),
@@ -202,8 +207,8 @@ export function Preferences() {
         <Heading title="Preferences" />
         <p>Manage email categories and the choices people have made.</p>
       </div>
-      <Notice message={error} />
-      <Notice message={message} success />
+      {!contactEmail && <Notice message={error} />}
+      {!contactEmail && <Notice message={message} success />}
       <section className="card preference-card preference-categories">
         <div className="preference-card-heading">
           <h2>Categories</h2>
@@ -304,6 +309,7 @@ export function Preferences() {
                 <li key={contact.id}>
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => void openContact(contact.email)}
                   >
                     <strong>
@@ -319,41 +325,71 @@ export function Preferences() {
           ) : (
             <p className="preference-empty">No contacts match that search.</p>
           ))}
-        {selected && (
-          <div className="preference-selected-contact">
-            <h3>Preferences for {selected.email}</h3>
-            {selected.globallyUnsubscribed && (
-              <p role="status">
-                Globally unsubscribed. Category opt-ins do not restore marketing
-                consent.
-              </p>
-            )}
-            {selected.categories.map((category) => (
-              <label key={category.id} className="preference-choice-row">
-                <span>{category.title}</span>
-                <select
-                  value={
-                    category.recorded
-                      ? category.optedIn
-                        ? "in"
-                        : "out"
-                      : "unset"
-                  }
-                  disabled={busy}
-                  onChange={(event) =>
-                    void changeContact(category.id, event.target.value === "in")
-                  }
-                >
-                  <option value="unset" disabled>
-                    No choice recorded
-                  </option>
-                  <option value="in">Opted in</option>
-                  <option value="out">Opted out</option>
-                </select>
-              </label>
-            ))}
+        <dialog
+          className="modal preference-selected-contact"
+          ref={contactDialog}
+          aria-labelledby="contact-preferences-title"
+          onClose={() => {
+            setContactEmail("");
+            setSelected(null);
+          }}
+        >
+          <div className="modal-header">
+            <h2 id="contact-preferences-title">Individual preferences</h2>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => contactDialog.current?.close()}
+            >
+              Close
+            </button>
           </div>
-        )}
+          <strong>{contactEmail}</strong>
+          <p>
+            Changes save automatically for every contact with this email
+            address.
+          </p>
+          <Notice message={error} />
+          <Notice message={message} success />
+          {!selected && busy && <Loading />}
+          {selected && (
+            <>
+              {selected.globallyUnsubscribed && (
+                <p role="status">
+                  Globally unsubscribed. Category opt-ins do not restore
+                  marketing consent.
+                </p>
+              )}
+              {selected.categories.map((category) => (
+                <label key={category.id} className="preference-choice-row">
+                  <span>{category.title}</span>
+                  <select
+                    value={
+                      category.recorded
+                        ? category.optedIn
+                          ? "in"
+                          : "out"
+                        : "unset"
+                    }
+                    disabled={busy}
+                    onChange={(event) =>
+                      void changeContact(
+                        category.id,
+                        event.target.value === "in",
+                      )
+                    }
+                  >
+                    <option value="unset" disabled>
+                      No choice recorded
+                    </option>
+                    <option value="in">Opted in</option>
+                    <option value="out">Opted out</option>
+                  </select>
+                </label>
+              ))}
+            </>
+          )}
+        </dialog>
       </section>
       <section className="card preference-card preference-bulk">
         <div className="preference-card-heading">

@@ -2978,9 +2978,12 @@ td strong {
   font-weight: 400;
 }
 .preference-selected-contact {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
+  margin: auto;
+  width: min(560px, calc(100% - 32px));
+  overflow-wrap: anywhere;
+}
+.preference-selected-contact::backdrop {
+  background: #112e2560;
 }
 .preference-selected-contact > p {
   margin: 8px 0;
