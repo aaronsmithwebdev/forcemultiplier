@@ -118,20 +118,38 @@ export async function setCategoryPreference(
   source: "subscriber" | "staff",
   actorId?: string,
 ) {
-  await validatePreferenceCategories([categoryId]);
+  return setCategoryPreferences(
+    email,
+    [{ categoryId, optedIn }],
+    source,
+    actorId,
+  );
+}
+
+export async function setCategoryPreferences(
+  email: string,
+  choices: { categoryId: string; optedIn: boolean }[],
+  source: "subscriber" | "staff",
+  actorId?: string,
+) {
+  await validatePreferenceCategories(
+    choices.map((choice) => choice.categoryId),
+  );
   await db.$transaction(async (tx) => {
-    const previous = await tx.categoryPreference.findUnique({
-      where: { email_categoryId: { email, categoryId } },
-    });
-    if (previous?.optedIn === optedIn) return;
-    await tx.categoryPreference.upsert({
-      where: { email_categoryId: { email, categoryId } },
-      create: { email, categoryId, optedIn, source },
-      update: { optedIn, source },
-    });
-    await tx.preferenceEvent.create({
-      data: { email, categoryId, optedIn, source, actorId },
-    });
+    for (const { categoryId, optedIn } of choices) {
+      const previous = await tx.categoryPreference.findUnique({
+        where: { email_categoryId: { email, categoryId } },
+      });
+      if (previous?.optedIn === optedIn) continue;
+      await tx.categoryPreference.upsert({
+        where: { email_categoryId: { email, categoryId } },
+        create: { email, categoryId, optedIn, source },
+        update: { optedIn, source },
+      });
+      await tx.preferenceEvent.create({
+        data: { email, categoryId, optedIn, source, actorId },
+      });
+    }
   });
   return subscriberPreferences(email);
 }

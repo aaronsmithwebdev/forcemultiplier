@@ -23,7 +23,7 @@ import {
   applyBulkPreference,
   previewBulkPreference,
   savePreferenceCategory,
-  setCategoryPreference,
+  setCategoryPreferences,
   staffPreferences,
   subscriberPreferences,
 } from "@/lib/preferences";
@@ -413,8 +413,11 @@ async function handle(
       return json(await subscriberPreferences(selected));
     }
     if (key === "preferences/contact" && method === "PUT") {
-      const data = preferenceChoice
-        .extend({ email })
+      const data = z
+        .union([
+          z.object({ email, choices: z.array(preferenceChoice).min(1) }),
+          preferenceChoice.extend({ email }),
+        ])
         .parse(await body(request));
       const contact = await db.person.findFirst({
         where: { email: data.email, mergedIntoId: null },
@@ -422,10 +425,9 @@ async function handle(
       });
       if (!contact) throw new AppError("Contact not found.", 404);
       return json(
-        await setCategoryPreference(
+        await setCategoryPreferences(
           data.email,
-          data.categoryId,
-          data.optedIn,
+          "choices" in data ? data.choices : [data],
           "staff",
           user.id,
         ),

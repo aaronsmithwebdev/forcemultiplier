@@ -126,8 +126,10 @@ export function Preferences() {
     });
   }
 
+  const [draft, setDraft] = useState<Record<string, boolean>>({});
   async function openContact(email: string) {
     setSelected(null);
+    setDraft({});
     setContactEmail(email);
     contactDialog.current?.showModal();
     await run(async () => {
@@ -137,18 +139,19 @@ export function Preferences() {
     });
   }
 
-  async function changeContact(categoryId: string, next: boolean) {
+  async function saveContact() {
     if (!selected) return;
     await run(async () => {
-      setSelected(
-        await api("preferences/contact", "PUT", {
-          email: selected.email,
+      await api("preferences/contact", "PUT", {
+        email: selected.email,
+        choices: Object.entries(draft).map(([categoryId, optedIn]) => ({
           categoryId,
-          optedIn: next,
-        }),
-      );
+          optedIn,
+        })),
+      });
+      contactDialog.current?.close();
+      setMessage("Preferences saved.");
       await load(search);
-      setMessage("Preference saved.");
     });
   }
 
@@ -329,6 +332,9 @@ export function Preferences() {
           className="modal preference-selected-contact"
           ref={contactDialog}
           aria-labelledby="contact-preferences-title"
+          onCancel={(event) => {
+            if (busy && selected) event.preventDefault();
+          }}
           onClose={() => {
             setContactEmail("");
             setSelected(null);
@@ -339,16 +345,14 @@ export function Preferences() {
             <button
               type="button"
               className="button secondary"
+              disabled={busy && !!selected}
               onClick={() => contactDialog.current?.close()}
             >
-              Close
+              {Object.keys(draft).length ? "Discard changes" : "Close"}
             </button>
           </div>
           <strong>{contactEmail}</strong>
-          <p>
-            Changes save automatically for every contact with this email
-            address.
-          </p>
+          <p>Saved choices apply to every contact with this email address.</p>
           <Notice message={error} />
           <Notice message={message} success />
           {!selected && busy && <Loading />}
@@ -365,21 +369,31 @@ export function Preferences() {
                   <span>{category.title}</span>
                   <select
                     value={
-                      category.recorded
-                        ? category.optedIn
+                      category.id in draft
+                        ? draft[category.id]
                           ? "in"
                           : "out"
-                        : "unset"
+                        : category.recorded
+                          ? category.optedIn
+                            ? "in"
+                            : "out"
+                          : "unset"
                     }
                     disabled={busy}
-                    onChange={(event) =>
-                      void changeContact(
-                        category.id,
-                        event.target.value === "in",
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      const next = { ...draft };
+                      if (
+                        value === "unset" ||
+                        (category.recorded &&
+                          category.optedIn === (value === "in"))
                       )
-                    }
+                        delete next[category.id];
+                      else next[category.id] = value === "in";
+                      setDraft(next);
+                    }}
                   >
-                    <option value="unset" disabled>
+                    <option value="unset" disabled={category.recorded}>
                       No choice recorded
                     </option>
                     <option value="in">Opted in</option>
@@ -387,6 +401,15 @@ export function Preferences() {
                   </select>
                 </label>
               ))}
+              <div className="preference-actions">
+                <Button
+                  type="button"
+                  disabled={busy || !Object.keys(draft).length}
+                  onClick={() => void saveContact()}
+                >
+                  {busy ? "Saving…" : "Save changes"}
+                </Button>
+              </div>
             </>
           )}
         </dialog>
