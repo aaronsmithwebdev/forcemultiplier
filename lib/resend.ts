@@ -123,6 +123,7 @@ export async function createResendContactImport(
   key = process.env.RESEND_API_KEY,
   request: typeof fetch = fetch,
   fields: readonly string[] = [],
+  includePreferenceUrl = false,
 ) {
   if (Buffer.byteLength(csv) > 200_000_000)
     throw new AppError("This recipient import exceeds Resend's 200 MB limit.");
@@ -138,6 +139,9 @@ export async function createResendContactImport(
         ...Object.fromEntries(
           fields.map((field) => [field, { column: field, type: "string" }]),
         ),
+        ...(includePreferenceUrl
+          ? { preference_url: { column: "Preference URL", type: "string" } }
+          : {}),
         salesforce_contact_id: {
           column: "Salesforce Contact ID",
           type: "string",

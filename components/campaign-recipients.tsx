@@ -33,6 +33,8 @@ type Counts = {
   manuallyExcluded?: number;
   suppressed: number;
   deliveryBlocked?: number;
+  categoryMissing?: number;
+  preferenceExcluded?: number;
   marketingOptOutsIncluded?: number;
   recipients: number;
 };
@@ -51,6 +53,9 @@ type Review = {
   exclusionAudienceIds: string[];
   manualExclusions: string[];
   exclusionRules: QueryGroup;
+  preferenceCategoryId: string | null;
+  preferenceExclusionIds: string[];
+  preferenceCategories: { id: string; title: string }[];
   audiences: Audience[];
   send: SendState | null;
 };
@@ -201,6 +206,12 @@ export function CampaignRecipients({
   const [excluded, setExcluded] = useState<string[]>([]);
   const [manual, setManual] = useState("");
   const [rules, setRules] = useState<QueryGroup>(emptyRules);
+  const [preferenceCategoryId, setPreferenceCategoryId] = useState<
+    string | null
+  >(null);
+  const [preferenceExclusionIds, setPreferenceExclusionIds] = useState<
+    string[]
+  >([]);
   const [rulesValid, setRulesValid] = useState(true);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [counting, setCounting] = useState(false);
@@ -215,6 +226,8 @@ export function CampaignRecipients({
     setExcluded(data.exclusionAudienceIds);
     setManual(data.manualExclusions.join("\n"));
     setRules(data.exclusionRules || emptyRules);
+    setPreferenceCategoryId(data.preferenceCategoryId);
+    setPreferenceExclusionIds(data.preferenceExclusionIds);
     const saved = data.send?.counts;
     if (saved && typeof saved.recipients === "number")
       setCounts(saved as Counts);
@@ -262,6 +275,7 @@ export function CampaignRecipients({
       !review ||
       locked ||
       !included.length ||
+      preferenceCategoryId === null ||
       parsed.invalid.length ||
       !rulesValid
     )
@@ -275,6 +289,8 @@ export function CampaignRecipients({
         exclusionAudienceIds: excluded,
         manualExclusions: parsed.emails,
         exclusionRules: rules,
+        preferenceCategoryId,
+        preferenceExclusionIds,
       })
         .then((next) => {
           if (!cancelled) setCounts(next);
@@ -300,6 +316,8 @@ export function CampaignRecipients({
     review,
     rulesKey,
     rulesValid,
+    preferenceCategoryId,
+    preferenceExclusionIds,
   ]);
 
   useEffect(() => {
@@ -378,6 +396,8 @@ export function CampaignRecipients({
         exclusionAudienceIds: excluded,
         manualExclusions: parsed.emails,
         exclusionRules: rules,
+        preferenceCategoryId,
+        preferenceExclusionIds,
         archiveReviewed,
       });
       await load();
@@ -523,6 +543,51 @@ export function CampaignRecipients({
               </p>
             )}
           </div>
+          <div className="recipient-columns">
+            <label>
+              Email category
+              <select
+                value={preferenceCategoryId ?? "unselected"}
+                onChange={(event) => {
+                  setPreferenceCategoryId(event.target.value);
+                  selectionChanged();
+                }}
+              >
+                <option value="unselected" disabled>
+                  Choose a category
+                </option>
+                <option value="">No category</option>
+                {review.preferenceCategories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.title}
+                  </option>
+                ))}
+              </select>
+              <small>
+                Only subscribers opted in to the selected category are eligible.
+              </small>
+            </label>
+            <fieldset>
+              <legend>Exclude people opted in to categories</legend>
+              {review.preferenceCategories.map((category) => (
+                <label key={category.id} className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={preferenceExclusionIds.includes(category.id)}
+                    onChange={(event) => {
+                      setPreferenceExclusionIds((ids) =>
+                        event.target.checked
+                          ? [...ids, category.id]
+                          : ids.filter((id) => id !== category.id),
+                      );
+                      selectionChanged();
+                    }}
+                  />
+                  {category.title}
+                </label>
+              ))}
+            </fieldset>
+          </div>
           {!!included.length && (
             <div className="campaign-rule-builder">
               <ContactQueryBuilder
@@ -564,12 +629,19 @@ export function CampaignRecipients({
               id={id}
               email={email}
               getContent={getContent}
-              disabled={sending || !rulesValid || !!parsed.invalid.length}
+              disabled={
+                sending ||
+                !rulesValid ||
+                !!parsed.invalid.length ||
+                preferenceCategoryId === null
+              }
               selection={{
                 audienceIds: included,
                 exclusionAudienceIds: excluded,
                 manualExclusions: parsed.emails,
                 exclusionRules: rules,
+                preferenceCategoryId,
+                preferenceExclusionIds,
               }}
             />
           )}
@@ -590,9 +662,17 @@ export function CampaignRecipients({
                   counts.fieldExcluded +
                   (counts.manuallyExcluded || 0) +
                   (counts.deliveryBlocked || 0) +
+                  (counts.categoryMissing || 0) +
+                  (counts.preferenceExcluded || 0) +
                   counts.suppressed
                 ).toLocaleString()}{" "}
                 excluded
+                {counts.categoryMissing
+                  ? ` · ${counts.categoryMissing.toLocaleString()} outside selected category`
+                  : ""}
+                {counts.preferenceExcluded
+                  ? ` · ${counts.preferenceExcluded.toLocaleString()} excluded by category preference`
+                  : ""}
                 {review.serviceNotice && counts.marketingOptOutsIncluded
                   ? ` · ${counts.marketingOptOutsIncluded.toLocaleString()} marketing opt-outs included`
                   : ""}

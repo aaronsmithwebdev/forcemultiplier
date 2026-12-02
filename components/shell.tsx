@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ShieldCheck,
   Settings,
+  SlidersHorizontal,
   PanelBottom,
   CalendarDays,
 } from "lucide-react";
@@ -25,6 +26,7 @@ const links = [
   ["/templates", "Email templates", FilePenLine],
   ["/footers", "Email footers", PanelBottom],
   ["/suppressions", "Suppressions", ShieldCheck],
+  ["/preferences", "Preferences", SlidersHorizontal],
   ["/archive", "Email archive", Mail],
   ["/lists", "Constant Contact lists", List],
   ["/resubscriptions", "Resubscriptions", UsersRound],

@@ -2765,3 +2765,23 @@ td strong {
 .audience-import-card {
   margin-bottom: 24px;
 }
+.subscriber-preferences {
+  max-width: 680px;
+  margin: 4rem auto;
+  padding: 2rem;
+  background: #fff;
+  color: #19232d;
+  border-radius: 12px;
+}
+.subscriber-category {
+  padding: 1rem 0;
+  border-top: 1px solid #ddd;
+}
+.subscriber-category label {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+.subscriber-category p {
+  margin: 0.5rem 0 0 1.75rem;
+}

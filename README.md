@@ -219,3 +219,9 @@ See [the email marketing platform plan](docs/email-marketing-platform-plan.md) f
 Use **Marketing resubscriptions** to record an explicit request and its evidence, then reconcile Salesforce and Resend before releasing the local marketing block. The scope is all workspace marketing across brands. Provider failures and concurrent opt-outs keep the block in place; ambiguous writes are never automatically repeated. Refresh audience snapshots before including a resubscribed contact in a new campaign.
 
 See [the workflow, recovery rules and scenario checks](docs/marketing-resubscriptions.md). The older Constant Contact tool remains separately labeled on the same page.
+
+### Email preferences
+
+Open **Preferences** to add or edit subscriber-visible email categories. Search an existing contact to record an individual opt-in or opt-out, or choose a completed audience snapshot to preview and confirm a bulk update. Bulk opt-ins fill only unset category choices and skip globally suppressed or Salesforce-opted-out addresses; they never reverse an existing category opt-out. Each change records its source and time.
+
+In a campaign's recipient step, choose one category or **No category**, and optionally exclude addresses opted in to other categories. A selected category requires an explicit opt-in. The preview counts category exclusions, and the send worker checks the saved choices again before submitting the Broadcast. Marketing Broadcasts include a personalised **Manage email preferences** link in addition to Resend's unsubscribe link. The subscriber page needs no login and can record category choices or a global marketing unsubscribe. Its link grants access to that email address's preferences, so treat it as private. Global unsubscribes remain governed by the existing consent and resubscription workflow; selecting a category cannot clear one.

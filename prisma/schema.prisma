@@ -546,6 +546,8 @@ model Campaign {
   fromEmail            String        @default("")
   replyToEmail         String        @default("")
   serviceNotice        Boolean       @default(false)
+  preferenceCategoryId String?
+  preferenceExclusionIds String[]     @default([])
   footerId             String?
   footer               EmailFooter?  @relation(fields: [footerId], references: [id], onDelete: Restrict)
   audienceIds          String[]      @default([])
@@ -574,6 +576,8 @@ model CampaignSend {
   fromEmail          String
   replyToEmail       String              @default("")
   serviceNotice      Boolean             @default(false)
+  preferenceCategoryId String?
+  preferenceExclusionIds String[]        @default([])
   footerName         String
   footerContent      Json
   includeAudienceIds String[]
@@ -861,6 +865,44 @@ model PersonEmail {
   email    String
 
   @@id([personId, email])
+  @@schema("forcemultiplier")
+}
+
+model PreferenceCategory {
+  id          String               @id @default(cuid())
+  title       String
+  description String
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  preferences CategoryPreference[]
+
+  @@schema("forcemultiplier")
+}
+
+model CategoryPreference {
+  email      String
+  categoryId String
+  category   PreferenceCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  optedIn    Boolean
+  source     String
+  updatedAt  DateTime           @updatedAt
+
+  @@id([email, categoryId])
+  @@index([categoryId, optedIn])
+  @@schema("forcemultiplier")
+}
+
+model PreferenceEvent {
+  id         String   @id @default(cuid())
+  email      String
+  categoryId String?
+  optedIn    Boolean?
+  source     String
+  actorId    String?
+  audienceId String?
+  createdAt  DateTime @default(now())
+
+  @@index([email, createdAt])
   @@schema("forcemultiplier")
 }
 

@@ -48,6 +48,8 @@ test("service notices include marketing opt-outs but retain explicit exclusions"
     fieldExcluded: false,
     manuallyExcluded: false,
     deliveryBlocked: false,
+    categoryMissing: false,
+    preferenceExcluded: false,
   };
   assert.equal(recipientIsEligible(optedOut, false), false);
   assert.equal(recipientIsEligible(optedOut, true), true);
@@ -57,6 +59,14 @@ test("service notices include marketing opt-outs but retain explicit exclusions"
   );
   assert.equal(
     recipientIsEligible({ ...optedOut, deliveryBlocked: true }, true),
+    false,
+  );
+  assert.equal(
+    recipientIsEligible({ ...optedOut, categoryMissing: true }, true),
+    false,
+  );
+  assert.equal(
+    recipientIsEligible({ ...optedOut, preferenceExcluded: true }, true),
     false,
   );
 });

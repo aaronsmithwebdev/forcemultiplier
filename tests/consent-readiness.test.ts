@@ -128,6 +128,8 @@ test("initial marketing submission is rejected before provider calls or job crea
     replyToEmail: "test@example.org",
     footer: { content },
     serviceNotice: false,
+    preferenceCategoryId: "",
+    preferenceExclusionIds: [],
   }));
   mock(t, db.audience, "findMany", async () => [
     { id: "audience-1", runs: [{ id: "run-1" }] },

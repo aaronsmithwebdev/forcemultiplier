@@ -19,6 +19,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import type { TemplateContent } from "@templatical/types";
 import { db } from "@/lib/db";
+import {
+  applyBulkPreference,
+  previewBulkPreference,
+  savePreferenceCategory,
+  setCategoryPreference,
+  staffPreferences,
+  subscriberPreferences,
+} from "@/lib/preferences";
 import { timeZones } from "@/lib/time-zone";
 import {
   runFunraisinSyncStep,
@@ -359,7 +367,96 @@ async function handle(
       exclusionAudienceIds: z.array(templateId).max(100).default([]),
       manualExclusions: z.array(email).max(5000).default([]),
       exclusionRules: exclusionGroup,
+      preferenceCategoryId: z.union([templateId, z.literal("")]).nullable(),
+      preferenceExclusionIds: z.array(templateId).max(100).default([]),
     });
+    const preferenceChoice = z.object({
+      categoryId: templateId,
+      optedIn: z.boolean(),
+    });
+    if (key === "preferences" && method === "GET")
+      return json(await staffPreferences(params.get("q") || ""));
+    if (key === "preferences/categories" && method === "POST") {
+      const data = z
+        .object({ title: singleLine(120), description: singleLine(300) })
+        .parse(await body(request));
+      return json(
+        await savePreferenceCategory(null, data.title, data.description),
+        201,
+      );
+    }
+    if (
+      p[0] === "preferences" &&
+      p[1] === "categories" &&
+      p[2] &&
+      p.length === 3 &&
+      method === "PATCH"
+    ) {
+      const data = z
+        .object({ title: singleLine(120), description: singleLine(300) })
+        .parse(await body(request));
+      return json(
+        await savePreferenceCategory(
+          templateId.parse(p[2]),
+          data.title,
+          data.description,
+        ),
+      );
+    }
+    if (key === "preferences/contact" && method === "GET") {
+      const selected = email.parse(params.get("email"));
+      const contact = await db.person.findFirst({
+        where: { email: selected, mergedIntoId: null },
+        select: { id: true },
+      });
+      if (!contact) throw new AppError("Contact not found.", 404);
+      return json(await subscriberPreferences(selected));
+    }
+    if (key === "preferences/contact" && method === "PUT") {
+      const data = preferenceChoice
+        .extend({ email })
+        .parse(await body(request));
+      const contact = await db.person.findFirst({
+        where: { email: data.email, mergedIntoId: null },
+        select: { id: true },
+      });
+      if (!contact) throw new AppError("Contact not found.", 404);
+      return json(
+        await setCategoryPreference(
+          data.email,
+          data.categoryId,
+          data.optedIn,
+          "staff",
+          user.id,
+        ),
+      );
+    }
+    if (key === "preferences/bulk/preview" && method === "POST") {
+      const data = preferenceChoice
+        .extend({ audienceId: templateId })
+        .parse(await body(request));
+      return json(
+        await previewBulkPreference(
+          data.audienceId,
+          data.categoryId,
+          data.optedIn,
+        ),
+      );
+    }
+    if (key === "preferences/bulk" && method === "POST") {
+      const data = preferenceChoice
+        .extend({ audienceId: templateId, runId: templateId })
+        .parse(await body(request));
+      return json(
+        await applyBulkPreference(
+          data.audienceId,
+          data.categoryId,
+          data.optedIn,
+          data.runId,
+          user.id,
+        ),
+      );
+    }
     if (key === "audience-imports" && method === "POST") {
       return json(
         await previewAudienceImport(

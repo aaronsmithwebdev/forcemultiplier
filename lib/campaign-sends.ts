@@ -8,6 +8,7 @@ import { AppError, publicError } from "./errors";
 import { renderCampaignHtml } from "./campaign-email";
 import { normalizeFooterContent } from "./email-footers";
 import { marketingConsentReadiness } from "./consent-readiness";
+import { preferenceUrl, validatePreferenceCategories } from "./preferences";
 import {
   resendStatus,
   createResendBroadcast,
@@ -23,6 +24,8 @@ export type AudienceSelection = {
   exclusionAudienceIds: string[];
   manualExclusions: string[];
   exclusionRules: QueryGroup;
+  preferenceCategoryId?: string | null;
+  preferenceExclusionIds?: string[];
 };
 
 type RecipientRow = {
@@ -38,6 +41,8 @@ type RecipientRow = {
   manuallyExcluded: boolean;
   suppressed: boolean;
   deliveryBlocked: boolean;
+  categoryMissing: boolean;
+  preferenceExcluded: boolean;
 };
 
 const active = ["pending", "importing", "ready", "sending"];
@@ -80,6 +85,11 @@ export function prepareBroadcastHtml(html: string) {
       ? prepared.replace("</body>", `${footer}</body>`)
       : `${prepared}${footer}`;
   }
+  const preferences =
+    '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{contact.preference_url}}}">Manage email preferences</a></p>';
+  prepared = prepared.includes("</body>")
+    ? prepared.replace("</body>", `${preferences}</body>`)
+    : `${prepared}${preferences}`;
   return prepared;
 }
 
@@ -155,6 +165,8 @@ export function recipientIsEligible(
     | "manuallyExcluded"
     | "suppressed"
     | "deliveryBlocked"
+    | "categoryMissing"
+    | "preferenceExcluded"
   >,
   serviceNotice: boolean,
 ) {
@@ -162,7 +174,9 @@ export function recipientIsEligible(
     row.audienceExcluded ||
     row.fieldExcluded ||
     row.manuallyExcluded ||
-    row.deliveryBlocked
+    row.deliveryBlocked ||
+    row.categoryMissing ||
+    row.preferenceExcluded
   )
     return false;
   return serviceNotice || (!row.optedOut && !row.suppressed);
@@ -226,6 +240,8 @@ export async function recipientRows(
   manual: string[],
   rules: QueryGroup,
   sample?: { search?: string; emails?: string[]; serviceNotice: boolean },
+  preferenceCategoryId: string | null = null,
+  preferenceExclusionIds: string[] = [],
 ) {
   if (!includeRunIds.length) return [];
   const excludedRuns = excludeRunIds.length
@@ -295,13 +311,30 @@ export async function recipientRows(
         SELECT 1 FROM "forcemultiplier"."Suppression" s
         WHERE s.email = i.email
           AND s.kind NOT IN ('global_unsubscribe', 'marketing_unsubscribe')
-      ) AS "deliveryBlocked"
+      ) AS "deliveryBlocked",
+      ${
+        preferenceCategoryId
+          ? Prisma.sql`NOT EXISTS (
+        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+        WHERE cp.email=i.email AND cp."categoryId"=${preferenceCategoryId} AND cp."optedIn"
+      )`
+          : Prisma.sql`FALSE`
+      } AS "categoryMissing",
+      ${
+        preferenceExclusionIds.length
+          ? Prisma.sql`EXISTS (
+        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+        WHERE cp.email=i.email AND cp."categoryId" IN (${Prisma.join(preferenceExclusionIds)}) AND cp."optedIn"
+      )`
+          : Prisma.sql`FALSE`
+      } AS "preferenceExcluded"
     FROM included i
     ) candidates
     ${
       sample
         ? Prisma.sql`WHERE NOT "audienceExcluded" AND NOT "fieldExcluded"
       AND NOT "manuallyExcluded" AND NOT "deliveryBlocked"
+      AND NOT "categoryMissing" AND NOT "preferenceExcluded"
       AND (${sample.serviceNotice} OR (NOT "optedOut" AND NOT suppressed))
       AND (email ILIKE ${search} ESCAPE '\\' OR name ILIKE ${search} ESCAPE '\\')
       ${sample.emails?.length ? Prisma.sql`AND email IN (${Prisma.join(sample.emails)})` : Prisma.empty}`
@@ -322,6 +355,8 @@ function summary(rows: RecipientRow[], serviceNotice: boolean) {
     manuallyExcluded: 0,
     suppressed: 0,
     deliveryBlocked: 0,
+    categoryMissing: 0,
+    preferenceExcluded: 0,
     marketingOptOutsIncluded: 0,
     recipients: 0,
   };
@@ -333,6 +368,8 @@ function summary(rows: RecipientRow[], serviceNotice: boolean) {
     else if (row.fieldExcluded) counts.fieldExcluded++;
     else if (row.manuallyExcluded) counts.manuallyExcluded++;
     else if (row.deliveryBlocked) counts.deliveryBlocked++;
+    else if (row.preferenceExcluded) counts.preferenceExcluded++;
+    else if (row.categoryMissing) counts.categoryMissing++;
     else if (!serviceNotice && row.optedOut) counts.optedOut++;
     else if (!serviceNotice && row.suppressed) counts.suppressed++;
     else {
@@ -459,6 +496,10 @@ export async function previewCampaignRecipients(
     selection.audienceIds,
     selection.exclusionAudienceIds,
   );
+  await validatePreferenceCategories([
+    ...(selection.preferenceCategoryId ? [selection.preferenceCategoryId] : []),
+    ...(selection.preferenceExclusionIds ?? []),
+  ]);
   await validateExclusionRules(selection.exclusionRules, includeRunIds);
   const emails = uniqueEmails(options.emails || []);
   if (emails.length > 2)
@@ -472,6 +513,8 @@ export async function previewCampaignRecipients(
       uniqueEmails(selection.manualExclusions),
       selection.exclusionRules,
       { search: options.search, emails, serviceNotice: campaign.serviceNotice },
+      selection.preferenceCategoryId ?? null,
+      selection.preferenceExclusionIds ?? [],
     )
   ).filter(
     (row) =>
@@ -528,7 +571,7 @@ export async function previewCampaignRecipients(
 }
 
 export async function campaignAudienceOptions(campaignId: string) {
-  const [campaign, audiences] = await Promise.all([
+  const [campaign, audiences, preferenceCategories] = await Promise.all([
     db.campaign.findUnique({
       where: { id: campaignId },
       select: {
@@ -538,6 +581,8 @@ export async function campaignAudienceOptions(campaignId: string) {
         exclusionAudienceIds: true,
         manualExclusions: true,
         exclusionRules: true,
+        preferenceCategoryId: true,
+        preferenceExclusionIds: true,
         send: {
           select: {
             id: true,
@@ -564,10 +609,15 @@ export async function campaignAudienceOptions(campaignId: string) {
         },
       },
     }),
+    db.preferenceCategory.findMany({
+      orderBy: { title: "asc" },
+      select: { id: true, title: true },
+    }),
   ]);
   if (!campaign) throw new AppError("Campaign not found.", 404);
   return {
     ...campaign,
+    preferenceCategories,
     consent: campaign.serviceNotice ? null : await marketingConsentReadiness(),
     audiences: audiences.map((audience) => ({
       id: audience.id,
@@ -596,11 +646,18 @@ export async function saveAndPreviewCampaignAudience(
     ...new Set(selection.exclusionAudienceIds),
   ].filter((id) => !audienceIds.includes(id));
   await validateExclusionRules(selection.exclusionRules, includeRunIds);
+  await validatePreferenceCategories([
+    ...(selection.preferenceCategoryId ? [selection.preferenceCategoryId] : []),
+    ...(selection.preferenceExclusionIds ?? []),
+  ]);
   const rows = await recipientRows(
     includeRunIds,
     excludeRunIds,
     manualExclusions,
     selection.exclusionRules,
+    undefined,
+    selection.preferenceCategoryId ?? null,
+    selection.preferenceExclusionIds ?? [],
   );
   const campaign = await db.campaign.update({
     where: { id: campaignId },
@@ -609,6 +666,8 @@ export async function saveAndPreviewCampaignAudience(
       exclusionAudienceIds,
       manualExclusions,
       exclusionRules: selection.exclusionRules as Prisma.InputJsonValue,
+      preferenceCategoryId: selection.preferenceCategoryId ?? null,
+      preferenceExclusionIds: selection.preferenceExclusionIds ?? [],
     },
     select: { serviceNotice: true },
   });
@@ -630,6 +689,11 @@ export async function startCampaignSend(
     throw new AppError("Review the converted email before sending.", 409);
   if (!campaign.audienceIds.length)
     throw new AppError("Choose at least one audience.");
+  if (!campaign.serviceNotice && campaign.preferenceCategoryId === null)
+    throw new AppError(
+      "Choose an email category or No category before sending.",
+      409,
+    );
   if (
     !campaign.subject ||
     !campaign.fromName ||
@@ -650,6 +714,10 @@ export async function startCampaignSend(
     );
   const { includeRunIds, excludeRunIds, exclusionAudienceIds } =
     await campaignRuns(campaign.audienceIds, campaign.exclusionAudienceIds);
+  await validatePreferenceCategories([
+    ...(campaign.preferenceCategoryId ? [campaign.preferenceCategoryId] : []),
+    ...campaign.preferenceExclusionIds,
+  ]);
   if (!campaign.serviceNotice) {
     const consent = await marketingConsentReadiness([
       ...includeRunIds,
@@ -681,6 +749,8 @@ export async function startCampaignSend(
         fromEmail: campaign.fromEmail,
         replyToEmail: campaign.replyToEmail,
         serviceNotice: campaign.serviceNotice,
+        preferenceCategoryId: campaign.preferenceCategoryId,
+        preferenceExclusionIds: campaign.preferenceExclusionIds,
         footerName: campaign.footer?.name ?? "No footer",
         footerContent:
           footerContent === null
@@ -725,6 +795,7 @@ export function resendContactImportCsv(
     data?: unknown;
   }[],
   fields: readonly string[] = [],
+  includePreferenceUrl = false,
 ) {
   return [
     [
@@ -733,6 +804,7 @@ export function resendContactImportCsv(
       "Last Name",
       "Salesforce Contact ID",
       ...fields,
+      ...(includePreferenceUrl ? ["Preference URL"] : []),
     ].join(","),
     ...recipients.map((recipient) => {
       const parts = (recipient.name || "").trim().split(/\s+/).filter(Boolean);
@@ -750,6 +822,7 @@ export function resendContactImportCsv(
             ) || " ",
           ),
         ),
+        ...(includePreferenceUrl ? [preferenceUrl(recipient.email)] : []),
       ]
         .map(csvCell)
         .join(",");
@@ -761,6 +834,7 @@ export async function newlySuppressedCount(sendId: string) {
   const [row] = await db.$queryRaw<{ count: bigint }[]>(Prisma.sql`
     SELECT COUNT(*) AS count
     FROM "forcemultiplier"."CampaignRecipient" r
+    JOIN "forcemultiplier"."CampaignSend" send ON send.id=r."sendId"
     WHERE r."sendId" = ${sendId}
       AND (EXISTS (
         SELECT 1 FROM "forcemultiplier"."Person" original
@@ -784,6 +858,12 @@ export async function newlySuppressedCount(sendId: string) {
               AND consent."consentAt" > u."optOutAt"
               AND consent."createdAt" > u."discoveredAt"
           )
+      ) OR (send."preferenceCategoryId" IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+        WHERE cp.email=r.email AND cp."categoryId"=send."preferenceCategoryId" AND cp."optedIn"
+      )) OR EXISTS (
+        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+        WHERE cp.email=r.email AND cp."categoryId"=ANY(send."preferenceExclusionIds") AND cp."optedIn"
       ))
   `);
   return Number(row?.count ?? 0);
@@ -846,6 +926,9 @@ export async function campaignSendStep(id?: string) {
         send.excludeRunIds,
         send.manualExclusions,
         send.exclusionRules as unknown as QueryGroup,
+        undefined,
+        send.preferenceCategoryId,
+        send.preferenceExclusionIds,
       );
       const counts = summary(rows, send.serviceNotice);
       if (!counts.recipients)
@@ -909,13 +992,14 @@ export async function campaignSendStep(id?: string) {
           JSON.stringify([send.content, send.footerContent]),
         ),
       );
-      const csv = resendContactImportCsv(recipients, fields);
+      const csv = resendContactImportCsv(recipients, fields, true);
       const importId = await createResendContactImport(
         segmentId,
         csv,
         undefined,
         undefined,
         fields,
+        true,
       );
       return db.campaignSend.update({
         where: { id: send.id },

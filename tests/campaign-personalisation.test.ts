@@ -142,6 +142,20 @@ test("included audiences add their saved exclusions to campaign previews", async
   );
 });
 
+test("category inclusion and preference exclusions share the recipient query", async (t) => {
+  const { queries } = setup(t);
+  mock(t, db.preferenceCategory, "count", async () => 2);
+  await previewCampaignRecipients("campaign-1", {
+    ...selection,
+    preferenceCategoryId: "category-a",
+    preferenceExclusionIds: ["category-b"],
+  });
+  assert.match(queries[0].sql, /"categoryMissing"/);
+  assert.match(queries[0].sql, /"preferenceExcluded"/);
+  assert.ok(queries[0].values.includes("category-a"));
+  assert.ok(queries[0].values.includes("category-b"));
+});
+
 test("recipient counts include inherited exclusions without saving them as manual choices", async (t) => {
   const { queries } = setup(t, ["inherited"]);
   let saved: any;
@@ -183,6 +197,8 @@ test("a send freezes inherited email exclusions with the selected exclusions", a
     content,
     footer: null,
     serviceNotice: true,
+    preferenceCategoryId: null,
+    preferenceExclusionIds: [],
     manualExclusions: [],
     exclusionRules: { conjunction: "AND", items: [] },
   }));
@@ -220,6 +236,20 @@ test("a send freezes inherited email exclusions with the selected exclusions", a
     "run-inherited",
     "run-spring",
   ]);
+});
+
+test("marketing sends require an explicit category choice", async (t) => {
+  mock(t, db.campaign, "findUnique", async () => ({
+    id: "campaign-1",
+    send: null,
+    audienceIds: ["audience-1"],
+    preferenceCategoryId: null,
+    serviceNotice: false,
+  }));
+  await assert.rejects(
+    startCampaignSend("campaign-1", "staff-1"),
+    /Choose an email category or No category/,
+  );
 });
 
 test("two recipient previews resolve names, event URLs and missing values without changing the design", async (t) => {
