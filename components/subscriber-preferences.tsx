@@ -54,69 +54,98 @@ export function SubscriberPreferences({ token }: { token: string }) {
 
   return (
     <main className="subscriber-preferences">
-      <h1>Manage email preferences</h1>
-      {error && <p role="alert">{error}</p>}
-      {message && <p role="status">{message}</p>}
-      {!state && !error && <p role="status">Loading your preferences…</p>}
-      {state && (
-        <>
-          <p>
-            Preferences for <strong>{state.email}</strong>
+      <header className="subscriber-header">
+        <span>ForceMultiplier</span>
+        <h1>Manage email preferences</h1>
+        <p>Choose which updates you would like to receive.</p>
+      </header>
+      <div className="subscriber-body">
+        {error && (
+          <p className="subscriber-message" role="alert">
+            {error}
           </p>
-          {state.globallyUnsubscribed && (
-            <p role="status">
-              You are unsubscribed from all marketing emails. Choosing a
-              category here does not remove that unsubscribe. Contact us if you
-              want to resubscribe.
+        )}
+        {message && (
+          <p className="subscriber-message success" role="status">
+            {message}
+          </p>
+        )}
+        {!state && !error && <p role="status">Loading your preferences…</p>}
+        {state && (
+          <>
+            <p className="subscriber-email">
+              Preferences for <strong>{state.email}</strong>
             </p>
-          )}
-          {state.categories.map((category) => (
-            <div key={category.id} className="subscriber-category">
-              <label>
-                <strong>{category.title}</strong>
-                <select
-                  value={
-                    category.recorded
-                      ? category.optedIn
-                        ? "in"
-                        : "out"
-                      : "unset"
-                  }
-                  disabled={busy}
-                  onChange={(event) =>
-                    void update({
-                      action: "category",
-                      categoryId: category.id,
-                      optedIn: event.target.value === "in",
-                    })
-                  }
-                >
-                  <option value="unset" disabled>
-                    No choice recorded
-                  </option>
-                  <option value="in">Send me these emails</option>
-                  <option value="out">Do not send me these emails</option>
-                </select>
-              </label>
-              <p>{category.description}</p>
+            {state.globallyUnsubscribed && (
+              <p className="subscriber-message" role="status">
+                You are unsubscribed from all marketing emails. Choosing a
+                category here does not remove that unsubscribe. Contact us if
+                you want to resubscribe.
+              </p>
+            )}
+            <div className="subscriber-category-list">
+              {state.categories.map((category) => (
+                <div key={category.id} className="subscriber-category">
+                  <div>
+                    <h2>{category.title}</h2>
+                    <p>{category.description}</p>
+                  </div>
+                  <label>
+                    Email choice
+                    <select
+                      aria-label={`${category.title} email choice`}
+                      value={
+                        category.recorded
+                          ? category.optedIn
+                            ? "in"
+                            : "out"
+                          : "unset"
+                      }
+                      disabled={busy}
+                      onChange={(event) =>
+                        void update({
+                          action: "category",
+                          categoryId: category.id,
+                          optedIn: event.target.value === "in",
+                        })
+                      }
+                    >
+                      <option value="unset" disabled>
+                        No choice recorded
+                      </option>
+                      <option value="in">Send me these emails</option>
+                      <option value="out">Do not send me these emails</option>
+                    </select>
+                  </label>
+                </div>
+              ))}
             </div>
-          ))}
-          {!state.categories.length && (
-            <p>No email categories are available yet.</p>
-          )}
-          <hr />
-          <button
-            type="button"
-            disabled={busy || state.globallyUnsubscribed}
-            onClick={() => {
-              if (window.confirm("Unsubscribe from all marketing emails?"))
-                void update({ action: "unsubscribe_all" });
-            }}
-          >
-            Unsubscribe from all marketing emails
-          </button>
-        </>
-      )}
+            {!state.categories.length && (
+              <p>No email categories are available yet.</p>
+            )}
+            <div className="subscriber-unsubscribe">
+              <div>
+                <h2>Stop all marketing emails</h2>
+                <p>
+                  This will stop every category. You can still receive essential
+                  service notices.
+                </p>
+              </div>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={busy || state.globallyUnsubscribed}
+                onClick={() => {
+                  if (window.confirm("Unsubscribe from all marketing emails?"))
+                    void update({ action: "unsubscribe_all" });
+                }}
+              >
+                Unsubscribe from all
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </main>
   );
 }
