@@ -14,7 +14,15 @@ type State = {
   }[];
 };
 
-export function SubscriberPreferences({ token }: { token: string }) {
+export function SubscriberPreferences({
+  token,
+  businessName,
+  logoUrl,
+}: {
+  token: string;
+  businessName?: string | null;
+  logoUrl?: string | null;
+}) {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -56,7 +64,18 @@ export function SubscriberPreferences({ token }: { token: string }) {
   return (
     <main className="subscriber-preferences">
       <header className="subscriber-header">
-        <span>ForceMultiplier</span>
+        {(businessName || logoUrl) && (
+          <div className="subscriber-brand">
+            {logoUrl && (
+              <img
+                className="business-logo"
+                src={logoUrl}
+                alt={businessName ? "" : "Business logo"}
+              />
+            )}{" "}
+            {businessName && <strong>{businessName}</strong>}
+          </div>
+        )}
         <h1>Manage email preferences</h1>
         <p>Choose which updates you would like to receive.</p>
       </header>

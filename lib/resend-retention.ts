@@ -39,6 +39,8 @@ export function resendRetentionCutoff(days: number, now = new Date()) {
 export async function resendRetentionState() {
   const row = await settings();
   return {
+    businessName: row.businessName,
+    logoUrl: row.logoUrl,
     timeZone: row.timeZone,
     retentionDays: row.resendContactRetentionDays,
     lastRunAt: row.resendCleanupLastRunAt,
@@ -51,12 +53,16 @@ export async function resendRetentionState() {
 export async function saveWorkspaceSettings(
   retentionDays: number,
   timeZone: string,
+  businessName?: string | null,
+  logoUrl?: string | null,
 ) {
   const current = await settings();
   await db.workspaceSettings.update({
     where: { id: SETTINGS_ID },
     data: {
       timeZone,
+      businessName,
+      logoUrl,
       ...(current.resendContactRetentionDays === retentionDays
         ? {}
         : {

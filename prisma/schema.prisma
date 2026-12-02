@@ -625,6 +625,8 @@ model CampaignRecipient {
 }
 
 model WorkspaceSettings {
+  businessName String?
+  logoUrl String?
   id                         String    @id @default("workspace")
   timeZone                   String    @default("Australia/Sydney")
   resendContactRetentionDays Int       @default(90)

@@ -812,12 +812,23 @@ async function handle(
     if (key === "settings" && method === "PUT") {
       const data = z
         .object({
+          businessName: singleLine(120).nullable().optional(),
+          logoUrl: z
+            .url({ protocol: /^https$/ })
+            .max(2048)
+            .nullable()
+            .optional(),
           retentionDays: z.number().int().min(1).max(3650),
           timeZone: z.enum(timeZones),
         })
         .parse(await body(request));
       return json(
-        await saveWorkspaceSettings(data.retentionDays, data.timeZone),
+        await saveWorkspaceSettings(
+          data.retentionDays,
+          data.timeZone,
+          data.businessName,
+          data.logoUrl,
+        ),
       );
     }
     if (key === "suppressions" && method === "GET")

@@ -3,10 +3,13 @@ import { useEffect, useState } from "react";
 import { Clock3, ShieldCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { timeZones } from "@/lib/time-zone";
+import { templateMediaProvider } from "./template-media";
 import { useDate, useTimeZone } from "./time-zone";
 import { api, Button, Heading, Loading, Notice } from "./common";
 
 type Settings = {
+  businessName: string | null;
+  logoUrl: string | null;
   timeZone: string;
   retentionDays: number;
   lastRunAt?: string;
@@ -20,6 +23,8 @@ export function WorkspaceSettings() {
   const { setTimeZone: setCurrentTimeZone } = useTimeZone();
   const router = useRouter();
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [businessName, setBusinessName] = useState("");
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [timeZone, setTimeZone] = useState("Australia/Sydney");
   const [retentionDays, setRetentionDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -30,6 +35,8 @@ export function WorkspaceSettings() {
     api("settings")
       .then((value: Settings) => {
         setSettings(value);
+        setBusinessName(value.businessName ?? "");
+        setLogoUrl(value.logoUrl);
         setTimeZone(value.timeZone);
         setRetentionDays(String(value.retentionDays));
       })
@@ -42,6 +49,8 @@ export function WorkspaceSettings() {
     setMessage("");
     try {
       const value = await api("settings", "PUT", {
+        businessName: businessName.trim() || null,
+        logoUrl,
         retentionDays: Number(retentionDays),
         timeZone,
       });
@@ -70,13 +79,78 @@ export function WorkspaceSettings() {
           <div className="section-toolbar">
             <div>
               <h2>Workspace settings</h2>
-              <p>Choose the display time zone and Resend contact retention.</p>
+              <p>
+                Manage subscriber branding, time zone and contact retention.
+              </p>
             </div>
             <span className="row-icon">
               <Clock3 size={18} />
             </span>
           </div>
           <div className="settings-fields">
+            <label>
+              Business name
+              <input
+                disabled={busy}
+                maxLength={120}
+                placeholder="Mito Foundation"
+                value={businessName}
+                onChange={(event) => {
+                  setBusinessName(event.target.value);
+                  setMessage("");
+                }}
+              />
+              <small>Shown on the subscriber preferences page.</small>
+            </label>
+            <div>
+              <label>
+                Business logo
+                <input
+                  type="file"
+                  disabled={busy}
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    setBusy(true);
+                    setMessage("");
+                    setError("");
+                    try {
+                      const provider = templateMediaProvider();
+                      if (typeof provider.create !== "function")
+                        throw new Error("Logo upload unavailable.");
+                      const asset = await provider.create({ file });
+                      setLogoUrl(asset.url);
+                      setMessage("Logo uploaded. Save settings to publish it.");
+                    } catch (cause) {
+                      setError((cause as Error).message);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              </label>
+              {logoUrl && (
+                <div>
+                  <img
+                    className="business-logo"
+                    src={logoUrl}
+                    alt="Business logo preview"
+                  />
+                  <button
+                    className="button ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setLogoUrl(null);
+                      setMessage("");
+                    }}
+                  >
+                    Remove logo
+                  </button>
+                </div>
+              )}
+            </div>
             <label>
               Display time zone
               <select
