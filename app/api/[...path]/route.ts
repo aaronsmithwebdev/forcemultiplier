@@ -374,14 +374,26 @@ async function handle(
       categoryId: templateId,
       optedIn: z.boolean(),
     });
+    const categoryInput = z.object({
+      title: singleLine(120),
+      description: singleLine(300),
+      imageUrl: z
+        .url({ protocol: /^https$/ })
+        .max(2048)
+        .nullable()
+        .optional(),
+    });
     if (key === "preferences" && method === "GET")
       return json(await staffPreferences(params.get("q") || ""));
     if (key === "preferences/categories" && method === "POST") {
-      const data = z
-        .object({ title: singleLine(120), description: singleLine(300) })
-        .parse(await body(request));
+      const data = categoryInput.parse(await body(request));
       return json(
-        await savePreferenceCategory(null, data.title, data.description),
+        await savePreferenceCategory(
+          null,
+          data.title,
+          data.description,
+          data.imageUrl,
+        ),
         201,
       );
     }
@@ -392,14 +404,13 @@ async function handle(
       p.length === 3 &&
       method === "PATCH"
     ) {
-      const data = z
-        .object({ title: singleLine(120), description: singleLine(300) })
-        .parse(await body(request));
+      const data = categoryInput.parse(await body(request));
       return json(
         await savePreferenceCategory(
           templateId.parse(p[2]),
           data.title,
           data.description,
+          data.imageUrl,
         ),
       );
     }

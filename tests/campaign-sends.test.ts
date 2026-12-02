@@ -20,6 +20,7 @@ test("broadcast HTML translates Templatical delivery tags", () => {
   assert.match(html, /\{\{\{contact\.email\}\}\}/);
   assert.match(html, /\{\{\{RESEND_UNSUBSCRIBE_URL\}\}\}/);
   assert.equal(html.match(/RESEND_UNSUBSCRIBE_URL/g)?.length, 1);
+  assert.match(html, /href="\{\{\{contact\.preference_url\}\}\}">Leave/);
 });
 
 test("service notices personalize safely without an unsubscribe link", () => {

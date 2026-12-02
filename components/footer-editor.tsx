@@ -6,7 +6,7 @@ import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { TemplateContent } from "@templatical/types";
 import "@templatical/editor/style.css";
 import { api, Badge, Button, Loading, Notice } from "./common";
-import { templateMediaProvider } from "./template-editor";
+import { templateMediaProvider } from "./template-media";
 import { customizeTemplaticalEditor } from "./templatical-editor";
 
 export function FooterEditor({ id }: { id: string }) {
@@ -97,8 +97,8 @@ export function FooterEditor({ id }: { id: string }) {
         </Link>
         <div className="footer-editor-actions">
           <span>
-            <PanelBottom size={15} /> Preview shows this footer on its own;
-            campaigns add it after the editable email body.
+            <PanelBottom size={15} /> Use <code>{"{{unsubscribe_url}}"}</code>{" "}
+            as the link URL for Manage preferences or Unsubscribe.
           </span>
           {isDefault === true ? (
             <Badge tone="green">Default for new campaigns</Badge>

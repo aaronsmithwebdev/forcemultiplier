@@ -61,7 +61,7 @@ export function prepareBroadcastHtml(html: string) {
     )
     .replace(/\{\{\s*contact\.LastName\s*\}\}/g, "{{{contact.last_name}}}")
     .replace(/\{\{\s*contact\.Email\s*\}\}/g, "{{{contact.email}}}")
-    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "{{{RESEND_UNSUBSCRIBE_URL}}}");
+    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "{{{contact.preference_url}}}");
   for (const field of FUNRAISIN_FIELDS) {
     prepared = prepared.replace(
       new RegExp(`\\{\\{\\s*contact\\.${field}\\s*\\}\\}`, "g"),
@@ -80,13 +80,14 @@ export function prepareBroadcastHtml(html: string) {
     );
   if (!prepared.includes("RESEND_UNSUBSCRIBE_URL")) {
     const footer =
-      '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{RESEND_UNSUBSCRIBE_URL}}}">Unsubscribe</a></p>';
+      '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{RESEND_UNSUBSCRIBE_URL}}}">Unsubscribe from all directly</a></p>';
     prepared = prepared.includes("</body>")
       ? prepared.replace("</body>", `${footer}</body>`)
       : `${prepared}${footer}`;
   }
+  if (prepared.includes("{{{contact.preference_url}}}")) return prepared;
   const preferences =
-    '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{contact.preference_url}}}">Manage email preferences</a></p>';
+    '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{contact.preference_url}}}">Manage email preferences or unsubscribe</a></p>';
   prepared = prepared.includes("</body>")
     ? prepared.replace("</body>", `${preferences}</body>`)
     : `${prepared}${preferences}`;

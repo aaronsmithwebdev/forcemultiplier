@@ -8,7 +8,7 @@ import type { ImportReport } from "@templatical/import-html";
 import "@templatical/editor/style.css";
 import { api, Button, Loading, Notice } from "./common";
 import { CampaignSteps } from "./campaign-steps";
-import { templateMediaProvider } from "./template-editor";
+import { templateMediaProvider } from "./template-media";
 import { CampaignRecipients } from "./campaign-recipients";
 import { FooterPicker, type FooterOption } from "./footer-picker";
 import { FooterPreview } from "./footer-preview";

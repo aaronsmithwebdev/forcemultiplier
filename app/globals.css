@@ -2814,15 +2814,30 @@ td strong {
   border-color: #d5e5d6;
 }
 .subscriber-category-list {
-  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 12px;
 }
 .subscriber-category {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 250px;
   align-items: center;
   gap: 24px;
-  padding: 20px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.subscriber-category-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.preference-thumbnail {
+  width: 72px;
+  height: 72px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 8px;
 }
 .subscriber-category label {
   margin: 0;

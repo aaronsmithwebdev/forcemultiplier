@@ -8,6 +8,7 @@ type State = {
     id: string;
     title: string;
     description: string;
+    imageUrl: string | null;
     optedIn: boolean;
     recorded: boolean;
   }[];
@@ -86,9 +87,23 @@ export function SubscriberPreferences({ token }: { token: string }) {
             <div className="subscriber-category-list">
               {state.categories.map((category) => (
                 <div key={category.id} className="subscriber-category">
-                  <div>
-                    <h2>{category.title}</h2>
-                    <p>{category.description}</p>
+                  <div className="subscriber-category-summary">
+                    {category.imageUrl && (
+                      <img
+                        className="preference-thumbnail"
+                        src={category.imageUrl}
+                        alt=""
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={(event) => {
+                          event.currentTarget.hidden = true;
+                        }}
+                      />
+                    )}
+                    <div>
+                      <h2>{category.title}</h2>
+                      <p>{category.description}</p>
+                    </div>
                   </div>
                   <label>
                     Email choice
@@ -140,7 +155,7 @@ export function SubscriberPreferences({ token }: { token: string }) {
                     void update({ action: "unsubscribe_all" });
                 }}
               >
-                Unsubscribe from all
+                Unsubscribe from all marketing emails
               </button>
             </div>
           </>

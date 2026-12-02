@@ -1,11 +1,13 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { templateMediaProvider } from "./template-media";
 import { api, Button, Heading, Loading, Notice } from "./common";
 
 type Category = {
   id: string;
   title: string;
   description: string;
+  imageUrl?: string | null;
   optedIn?: boolean;
   recorded?: boolean;
 };
@@ -46,6 +48,7 @@ export function Preferences() {
   const titleInput = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState("");
   const [title, setTitle] = useState("");
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [description, setDescription] = useState("");
   const [audienceId, setAudienceId] = useState("");
   const [categoryId, setCategoryId] = useState("");
@@ -107,11 +110,12 @@ export function Preferences() {
           ? `preferences/categories/${editing}`
           : "preferences/categories",
         editing ? "PATCH" : "POST",
-        { title, description },
+        { title, description, imageUrl },
       );
       setEditing("");
       setTitle("");
       setDescription("");
+      setImageUrl(null);
       setState(
         (current) =>
           current && {
@@ -229,12 +233,14 @@ export function Preferences() {
                 <button
                   className="button secondary"
                   type="button"
+                  disabled={busy}
                   aria-label={`Edit ${category.title}`}
                   onClick={() => {
                     titleInput.current?.focus();
                     setEditing(category.id);
                     setTitle(category.title);
                     setDescription(category.description);
+                    setImageUrl(category.imageUrl ?? null);
                   }}
                 >
                   Edit
@@ -273,6 +279,43 @@ export function Preferences() {
             onChange={(event) => setDescription(event.target.value)}
           />
         </label>
+        <label>
+          Category image (optional)
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file)
+                void run(async () => {
+                  const provider = templateMediaProvider();
+                  if (typeof provider.create !== "function")
+                    throw new Error("Image upload unavailable.");
+                  const asset = await provider.create({ file });
+                  setImageUrl(asset.url);
+                });
+            }}
+          />
+        </label>
+        {imageUrl && (
+          <div className="preference-actions">
+            <img
+              className="preference-thumbnail"
+              src={imageUrl}
+              alt="Category image preview"
+            />
+            <button
+              type="button"
+              disabled={busy}
+              className="button ghost"
+              onClick={() => setImageUrl(null)}
+            >
+              Remove image
+            </button>
+          </div>
+        )}
         <div className="preference-actions">
           <Button disabled={busy}>
             {editing ? "Save changes" : "Add category"}
@@ -285,6 +328,7 @@ export function Preferences() {
                 setEditing("");
                 setTitle("");
                 setDescription("");
+                setImageUrl(null);
               }}
             >
               Cancel

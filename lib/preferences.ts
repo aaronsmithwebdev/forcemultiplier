@@ -40,9 +40,10 @@ export async function savePreferenceCategory(
   id: string | null,
   title: string,
   description: string,
+  imageUrl?: string | null,
 ) {
   try {
-    const data = { title, description };
+    const data = { title, description, imageUrl };
     return id
       ? await db.preferenceCategory.update({ where: { id }, data })
       : await db.preferenceCategory.create({ data });
