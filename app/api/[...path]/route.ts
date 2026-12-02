@@ -1372,6 +1372,14 @@ async function handle(
     throw new AppError("Route not found.", 404);
   } catch (error) {
     const safe = publicError(error);
+    if (safe.status >= 500)
+      console.error("API request failed", {
+        path: key,
+        method,
+        name: error instanceof Error ? error.name : typeof error,
+        code: (error as { code?: unknown })?.code,
+        causeCode: (error as { cause?: { code?: unknown } })?.cause?.code,
+      });
     if (p[0] === "oauth" && p[2] === "callback")
       return NextResponse.redirect(
         `${appUrl()}/connections?error=${encodeURIComponent(safe.error)}`,

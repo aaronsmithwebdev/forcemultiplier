@@ -140,9 +140,9 @@ Open **Suppressions** and enable **Salesforce two-way opt-out sync** after conne
 
 The unsubscribe activity log retains the normalized email, direction, source, recorded time, Salesforce Contact ID, processing result, retries, and errors. Resend contact updates arrive through the signed webhook immediately. For Salesforce-originated records, the displayed observed time is the Contact's `SystemModstamp`; Salesforce does not expose the exact opt-out action time or originating campaign/message through this field.
 
-### Marketing consent readiness
+### Marketing email checks
 
-Before the first marketing send, open **Suppressions**, finish importing all approved historical unsubscribe sources, review rejected or missing addresses, and verify that a test Resend unsubscribe appears in this workspace. Record that review with **Confirm baseline**. This records the operator and confirmation time; it does not infer completeness from the number of imported addresses. Each new CSV import clears the confirmation, including partial uploads. Switching Salesforce orgs also requires a new baseline review.
+Before the first marketing send, open **Suppressions**, finish importing all approved historical unsubscribe sources, review rejected or missing addresses, and verify that a test Resend unsubscribe appears in this workspace. Record that review with **Confirm unsubscribe review**. This records the operator and confirmation time; it does not infer completeness from the number of imported addresses. Each new CSV import clears the confirmation, including partial uploads. Switching Salesforce orgs also requires a new review.
 
 Marketing sends require a connected matching Salesforce org, enabled opt-out sync, `CRON_SECRET`, `RESEND_WEBHOOK_SECRET`, the baseline confirmation, and a complete Salesforce consent scan covering a boundary no more than 15 minutes old, with no current sync error. Finishing a long scan does not make its old boundary fresh: the background worker must catch up. A newer scan in progress is fine while the previous complete boundary is still fresh.
 

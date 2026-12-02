@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Play, ShieldCheck } from "lucide-react";
 import { parseEmailCsv } from "@/lib/resubscribe-input";
-import { api, Badge, Button, Heading, Notice } from "./common";
+import { api, Badge, Button, Heading, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
 
 type Event = {
@@ -79,11 +79,11 @@ export function Suppressions() {
   const [baselineChecked, setBaselineChecked] = useState(false);
 
   async function refresh(query = search) {
-    setState(
-      await api(
-        `suppressions${query ? `?q=${encodeURIComponent(query)}` : ""}`,
-      ),
+    const result = await api(
+      `suppressions${query ? `?q=${encodeURIComponent(query)}` : ""}`,
     );
+    setState(result);
+    setError("");
   }
 
   useEffect(() => {
@@ -159,6 +159,21 @@ export function Suppressions() {
     0,
   );
 
+  if (!state)
+    return (
+      <>
+        <Heading title="Suppressions" />
+        <Notice message={error} />
+        {error ? (
+          <Button onClick={() => refresh().catch((e) => setError(e.message))}>
+            Try again
+          </Button>
+        ) : (
+          <Loading />
+        )}
+      </>
+    );
+
   return (
     <>
       <Heading title="Suppressions" />
@@ -168,20 +183,27 @@ export function Suppressions() {
         <Notice message="Scheduled Salesforce opt-out sync needs CRON_SECRET configured in the hosting environment." />
       )}
       <section className="card schedule-card">
-        <h2>Marketing consent readiness</h2>
-        <Badge tone={state?.consent.ready ? "green" : "amber"}>
-          {state?.consent.ready ? "Ready" : "Marketing sends waiting"}
+        <h2>Before sending marketing emails</h2>
+        <Badge tone={state.consent.ready ? "green" : "amber"}>
+          {state.consent.ready ? "Checks passed" : "Action needed"}
         </Badge>
-        <p>{state?.consent.reason}</p>
         <p>
-          Marketing uses saved audiences and current local suppressions. The
-          Salesforce opt-out checks must be no more than 15 minutes behind; no
-          audience refresh is required. Consent verified through{" "}
-          {date(state?.consent.verifiedThrough)}.
+          {state.consent.ready
+            ? "Unsubscribe checks are up to date."
+            : state.consent.reason}
         </p>
-        {state?.consent.baselineConfirmedAt ? (
+        {state.consent.verifiedThrough && (
+          <p>
+            Salesforce unsubscribes checked through{" "}
+            {date(state.consent.verifiedThrough)}.
+          </p>
+        )}
+        {state.consent.baselineConfirmedAt ? (
           <>
-            <p>Baseline confirmed {date(state.consent.baselineConfirmedAt)}.</p>
+            <p>
+              Past unsubscribes reviewed{" "}
+              {date(state.consent.baselineConfirmedAt)}.
+            </p>
             <Button
               variant="ghost"
               disabled={!!busy}
@@ -194,14 +216,14 @@ export function Suppressions() {
                       confirmed: false,
                     });
                   },
-                  "Baseline confirmation cleared. Marketing sends will wait.",
+                  "Confirmation cleared. Marketing sends will wait.",
                 )
               }
             >
-              Reopen baseline review
+              Reset confirmation
             </Button>
           </>
-        ) : (
+        ) : sync?.enabled ? (
           <>
             <label>
               <input
@@ -210,43 +232,27 @@ export function Suppressions() {
                 disabled={!!busy}
                 onChange={(event) => setBaselineChecked(event.target.checked)}
               />
-              I have finished importing all approved historical unsubscribe
-              sources, reviewed any invalid or missing rows, and verified that a
-              test Resend unsubscribe reaches this workspace.
+              I imported all approved past unsubscribe lists, reviewed invalid
+              or missing rows, and tested that a Resend unsubscribe appears
+              here.
             </label>
-            <p>
-              New CSV imports clear this confirmation until you review the
-              completed upload.
-            </p>
+            <p>A new CSV import will require this check again.</p>
             <Button
               variant="secondary"
-              disabled={!!busy || !baselineChecked || !sync?.enabled}
+              disabled={!!busy || !baselineChecked}
               onClick={() =>
                 syncAction(
                   "baseline",
                   () =>
                     api("suppressions/baseline", "PUT", { confirmed: true }),
-                  "Consent baseline confirmation recorded.",
+                  "Unsubscribe review confirmed.",
                 )
               }
             >
-              Confirm baseline
+              Confirm unsubscribe review
             </Button>
           </>
-        )}
-        <Button
-          variant="ghost"
-          disabled={!!busy}
-          onClick={() =>
-            syncAction(
-              "refresh",
-              () => Promise.resolve(),
-              "Consent readiness refreshed.",
-            )
-          }
-        >
-          Refresh readiness
-        </Button>
+        ) : null}
       </section>
       <section className="card schedule-card">
         <div className="writeback-title">
