@@ -13,6 +13,8 @@ import {
 import { Badge, Copy, Empty, Heading } from "@/components/common";
 import { displayContactValue, getContactDetail } from "@/lib/contacts";
 import { db } from "@/lib/db";
+import { normalizedEmail } from "@/lib/email";
+import { preferenceUrl } from "@/lib/preferences";
 import { defaultTimeZone, formatDate } from "@/lib/time-zone";
 
 export default async function Page({
@@ -38,6 +40,10 @@ export default async function Page({
   const suppressed = Boolean(
     contact.currentSuppression || contact.optedOut || contact.unavailable,
   );
+  const currentEmail = normalizedEmail(contact.email);
+  const managePreferencesUrl = currentEmail
+    ? preferenceUrl(currentEmail)
+    : null;
 
   return (
     <div className="contact-detail-page">
@@ -191,6 +197,25 @@ export default async function Page({
             <div>
               <dt>Suppression recorded</dt>
               <dd>{shownAt(contact.currentSuppression?.createdAt)}</dd>
+            </div>
+            <div>
+              <dt>Manage email preferences</dt>
+              <dd>
+                {managePreferencesUrl ? (
+                  <>
+                    <a
+                      href={managePreferencesUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open subscriber page <ArrowUpRight size={15} />
+                    </a>{" "}
+                    <Copy value={managePreferencesUrl} />
+                  </>
+                ) : (
+                  "No valid current email address"
+                )}
+              </dd>
             </div>
           </dl>
           <p className="contact-panel-note">
