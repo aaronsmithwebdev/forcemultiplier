@@ -1481,7 +1481,19 @@ async function handle(
       return NextResponse.redirect(
         `${appUrl()}/connections?error=${encodeURIComponent(safe.error)}`,
       );
-    return json({ error: safe.error }, safe.status);
+    const categorySaveTimedOut =
+      p[0] === "preferences" &&
+      p[1] === "categories" &&
+      (method === "POST" || method === "PATCH") &&
+      (error as { code?: string })?.code === "P2024";
+    return json(
+      {
+        error: categorySaveTimedOut
+          ? `Category wasn’t saved. ${safe.error} Try saving again.`
+          : safe.error,
+      },
+      safe.status,
+    );
   }
 }
 export const GET = handle;

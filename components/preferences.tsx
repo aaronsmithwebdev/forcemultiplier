@@ -99,7 +99,7 @@ export function Preferences() {
 
   async function saveCategory() {
     await run(async () => {
-      await api(
+      const saved: Category = await api(
         editing
           ? `preferences/categories/${editing}`
           : "preferences/categories",
@@ -109,8 +109,17 @@ export function Preferences() {
       setEditing("");
       setTitle("");
       setDescription("");
-      await load(search);
-      setMessage("Category saved.");
+      setState(
+        (current) =>
+          current && {
+            ...current,
+            categories: [
+              ...current.categories.filter((item) => item.id !== saved.id),
+              saved,
+            ].sort((a, b) => a.title.localeCompare(b.title)),
+          },
+      );
+      setMessage(`Saved “${saved.title}”.`);
     });
   }
 

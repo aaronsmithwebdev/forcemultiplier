@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { publicError } from "../lib/errors";
 import { db } from "../lib/db";
 import {
   applyBulkPreference,
@@ -134,5 +135,16 @@ test("bulk opt-ins skip global suppressions and existing choices; opt-outs updat
   await assert.rejects(
     applyBulkPreference("aud-1", "cat-1", true, "old-run", "staff-1"),
     /Preview the update again/,
+  );
+});
+
+test("database pool exhaustion is distinguishable from network failures", () => {
+  assert.deepEqual(publicError({ code: "P2024" }), {
+    error: "The app timed out waiting for a free database connection. (P2024)",
+    status: 503,
+  });
+  assert.match(
+    publicError({ cause: { code: "ECONNRESET" } }).error,
+    /reset.*ECONNRESET/,
   );
 });

@@ -41,15 +41,16 @@ export async function savePreferenceCategory(
   title: string,
   description: string,
 ) {
-  if (id) {
-    const updated = await db.preferenceCategory.updateMany({
-      where: { id },
-      data: { title, description },
-    });
-    if (!updated.count) throw new AppError("Category not found.", 404);
-    return db.preferenceCategory.findUniqueOrThrow({ where: { id } });
+  try {
+    const data = { title, description };
+    return id
+      ? await db.preferenceCategory.update({ where: { id }, data })
+      : await db.preferenceCategory.create({ data });
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code === "P2025") throw new AppError("Category not found.", 404);
+    throw error;
   }
-  return db.preferenceCategory.create({ data: { title, description } });
 }
 
 export async function validatePreferenceCategories(ids: string[]) {
