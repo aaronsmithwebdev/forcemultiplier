@@ -59,15 +59,27 @@ export function Preferences() {
   const [error, setError] = useState("");
 
   const load = useCallback(async (q: string) => {
-    setState(await api(`preferences?q=${encodeURIComponent(q)}`));
+    setState(
+      await api(
+        `preferences?q=${encodeURIComponent(q)}`,
+        "GET",
+        undefined,
+        AbortSignal.timeout(15000),
+      ),
+    );
+    setError("");
   }, []);
   useEffect(() => {
-    load("").catch((cause) => setError(cause.message));
-  }, [load]);
-  useEffect(() => {
     const timer = window.setTimeout(
-      () => load(search).catch((cause) => setError(cause.message)),
-      300,
+      () =>
+        load(search).catch((cause) =>
+          setError(
+            cause.name === "TimeoutError"
+              ? "Preferences took too long to load. Try again."
+              : cause.message,
+          ),
+        ),
+      search ? 300 : 0,
     );
     return () => window.clearTimeout(timer);
   }, [search, load]);
@@ -157,7 +169,23 @@ export function Preferences() {
     });
   }
 
-  if (!state) return <Loading />;
+  if (!state)
+    return error ? (
+      <div className="preferences-page">
+        <Heading title="Preferences" />
+        <Notice message={error} />
+        <Button
+          type="button"
+          onClick={() =>
+            void load(search).catch((cause) => setError(cause.message))
+          }
+        >
+          Try again
+        </Button>
+      </div>
+    ) : (
+      <Loading />
+    );
   return (
     <div className="preferences-page">
       <div className="preferences-heading">
