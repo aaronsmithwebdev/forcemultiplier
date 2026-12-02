@@ -139,13 +139,6 @@ export function SubscriberPreferences({ token }: { token: string }) {
               <p>No email categories are available yet.</p>
             )}
             <div className="subscriber-unsubscribe">
-              <div>
-                <h2>Stop all marketing emails</h2>
-                <p>
-                  This will stop every category. You can still receive essential
-                  service notices.
-                </p>
-              </div>
               <button
                 className="button secondary"
                 type="button"
