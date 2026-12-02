@@ -48,6 +48,7 @@ export function AudienceBuilder() {
     [records, setRecords] = useState<any[] | null>(null),
     [sources, setSources] = useState<any[]>([]),
     [search, setSearch] = useState(""),
+    [eventSearch, setEventSearch] = useState(""),
     [cursor, setCursor] = useState(""),
     [showFields, setShowFields] = useState(false);
   const [exclusionAudienceIds, setExclusionAudienceIds] = useState<string[]>(
@@ -72,6 +73,7 @@ export function AudienceBuilder() {
   function changeType(value: string) {
     setType(value);
     setSources([]);
+    setEventSearch("");
     setSourceId("");
     setNotes([]);
     setRecords(null);
@@ -302,22 +304,49 @@ export function AudienceBuilder() {
                   <option value="donors">Donors</option>
                 </select>
               </label>
-              <label>
-                Event
-                <select
-                  value={funFilters.eventId || ""}
-                  onChange={(e) =>
-                    updateFunFilters({ eventId: e.target.value || undefined })
-                  }
-                >
-                  <option value="">All events</option>
-                  {sources.map((event) => (
-                    <option key={event.id} value={event.id}>
-                      {event.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div>
+                <label htmlFor="funraisin-event-search">Events</label>
+                <input
+                  id="funraisin-event-search"
+                  value={eventSearch}
+                  onChange={(e) => setEventSearch(e.target.value)}
+                  placeholder="Search events"
+                />
+                <p className="muted">
+                  {funFilters.eventIds?.length
+                    ? `${funFilters.eventIds.length} events selected. Uncheck them all to include every event.`
+                    : "All events included. Tick the events you want to limit this audience to."}
+                </p>
+                <div className="destination-list-picker">
+                  {sources
+                    .filter((event) =>
+                      event.name
+                        .toLowerCase()
+                        .includes(eventSearch.toLowerCase()),
+                    )
+                    .map((event) => (
+                      <label key={event.id}>
+                        <input
+                          type="checkbox"
+                          checked={
+                            funFilters.eventIds?.includes(event.id) ?? false
+                          }
+                          onChange={(e) => {
+                            const selected: string[] =
+                              funFilters.eventIds ?? [];
+                            const eventIds = e.target.checked
+                              ? [...selected, event.id]
+                              : selected.filter((id) => id !== event.id);
+                            updateFunFilters({
+                              eventIds: eventIds.length ? eventIds : undefined,
+                            });
+                          }}
+                        />
+                        {event.name}
+                      </label>
+                    ))}
+                </div>
+              </div>
               {funFilters.people === "entrants" ? (
                 <label className="consent-check">
                   <input
@@ -366,7 +395,7 @@ export function AudienceBuilder() {
               <p className="muted">
                 Paid entrants are selected using the registration’s is_paid flag
                 only. Donation counts include paid donations with a positive
-                amount after refunds, within the selected event or across all
+                amount after refunds, within the selected events or across all
                 events. Only contacts linked to Salesforce are included.
               </p>
             </div>

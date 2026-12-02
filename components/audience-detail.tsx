@@ -763,7 +763,10 @@ export function AudienceDetail({ id }: { id: string }) {
               <p>
                 {(() => {
                   const filters = JSON.parse(data.query);
-                  return `${filters.people === "entrants" ? (filters.paidOnly ? "Paid event entrants" : "Event entrants") : `Donors with ${filters.minDonations}${filters.maxDonations ? `–${filters.maxDonations}` : "+"} donations`} · ${filters.eventId ? `Event ${filters.eventId}` : "All events"}`;
+                  const events =
+                    filters.eventIds ??
+                    (filters.eventId ? [filters.eventId] : []);
+                  return `${filters.people === "entrants" ? (filters.paidOnly ? "Paid event entrants" : "Event entrants") : `Donors with ${filters.minDonations}${filters.maxDonations ? `–${filters.maxDonations}` : "+"} donations`} · ${events.length ? `${events.length === 1 ? "Event" : "Events"} ${events.join(", ")}` : "All events"}`;
                 })()}
               </p>
             ) : (

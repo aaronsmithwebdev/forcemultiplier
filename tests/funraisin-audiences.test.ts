@@ -70,10 +70,9 @@ function setup(t: TestContext) {
     ),
   }));
   mock(t, db.funraisinSync, "findUnique", async () => sync);
-  mock(t, db.funraisinEvent, "findUnique", async () => ({
-    id: "42",
-    name: "Walk",
-  }));
+  mock(t, db.funraisinEvent, "findMany", async ({ where }: any) =>
+    where.id.in.map((id: string) => ({ id })),
+  );
   mock(t, globalThis, "fetch", async (url: string) => {
     assert.match(
       decodeURIComponent(String(url)),
@@ -112,6 +111,10 @@ const row = {
 test("Funraisin filters reject unsafe IDs, fractional counts and inverted ranges", () => {
   for (const patch of [
     { eventId: "42' OR TRUE" },
+    { eventIds: ["42", "43' OR TRUE"] },
+    { eventIds: ["42", "42"] },
+    { eventIds: [] },
+    { eventId: "42", eventIds: ["43"] },
     { minDonations: 1.5 },
     { minDonations: 0 },
     { minDonations: 5, maxDonations: 2 },
@@ -184,6 +187,49 @@ test("donors are counted after payment and refunds, within the selected event", 
   );
   assert.equal(page.done, true);
   assert.deepEqual(page.records, []);
+});
+
+test("multiple events include each entrant once and scope donation totals and details", async (t) => {
+  setup(t);
+  mock(t, db, "$queryRaw", async (sql: any) => {
+    assert.match(sql.sql, /SELECT DISTINCT p\."personId"/);
+    assert.equal(sql.sql.match(/AND r\."eventId" IN/g)?.length, 2);
+    assert.equal(sql.sql.match(/AND d\."eventId" IN/g)?.length, 2);
+    assert.equal(
+      sql.values.filter((value: string) => value === "42").length,
+      4,
+    );
+    assert.equal(
+      sql.values.filter((value: string) => value === "43").length,
+      4,
+    );
+    assert.match(sql.sql, /entrant\.name AS event/);
+    return [row];
+  });
+  const page = await funraisinAudiencePage(
+    JSON.stringify({
+      type: "funraisin",
+      people: "entrants",
+      eventIds: ["42", "43"],
+    }),
+  );
+  assert.equal(page.totalSize, 1);
+  assert.equal(page.records[0].FunraisinEventName, "Walk");
+});
+
+test("a multi-event audience rejects an event missing from the sync", async (t) => {
+  setup(t);
+  mock(t, db.funraisinEvent, "findMany", async () => [{ id: "42" }]);
+  await assert.rejects(
+    funraisinAudiencePage(
+      JSON.stringify({
+        type: "funraisin",
+        people: "entrants",
+        eventIds: ["42", "43"],
+      }),
+    ),
+    /event not found/,
+  );
 });
 
 test("donor audiences do not contain participant birth dates", async (t) => {
@@ -380,7 +426,7 @@ test("unchecking paid entrants includes registrations without status filters", a
   setup(t);
   mock(t, db, "$queryRaw", async (sql: any) => {
     assert.doesNotMatch(sql.sql, /r\.(?:active|complete|archived|"isPaid")/);
-    assert.equal(sql.sql.match(/AND r\."eventId" =/g)?.length, 2);
+    assert.equal(sql.sql.match(/AND r\."eventId" IN/g)?.length, 2);
     assert.ok(sql.values.includes("42"));
     return [row];
   });

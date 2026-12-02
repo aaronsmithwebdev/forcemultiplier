@@ -18,13 +18,19 @@ export const funraisinAudienceSchema = z
       .string()
       .regex(/^[1-9]\d*$/)
       .optional(),
+    eventIds: z
+      .array(z.string().regex(/^[1-9]\d*$/))
+      .min(1)
+      .refine((ids) => new Set(ids).size === ids.length)
+      .optional(),
     paidOnly: z.boolean().default(true),
     minDonations: z.number().int().min(1).max(150000).default(1),
     maxDonations: z.number().int().min(1).max(150000).optional(),
   })
   .refine((v) => !v.maxDonations || v.maxDonations >= v.minDonations, {
     message: "Maximum donations must be at least the minimum.",
-  });
+  })
+  .refine((v) => !v.eventId || !v.eventIds);
 export function parseFunraisinAudience(query: string) {
   try {
     return funraisinAudienceSchema.parse(JSON.parse(query));
@@ -78,6 +84,8 @@ export async function funraisinAudiencePage(
   orgId?: string,
 ) {
   const filters = parseFunraisinAudience(query);
+  const eventIds =
+    filters.eventIds ?? (filters.eventId ? [filters.eventId] : []);
   const config = await funraisinAudienceConnection(orgId);
   const previous = cursor
     ? (JSON.parse(cursor) as { after: string; version: string })
@@ -87,13 +95,19 @@ export async function funraisinAudiencePage(
       "Funraisin data changed during this pull. Cancel it and start a new pull.",
       409,
     );
-  if (
-    filters.eventId &&
-    !(await db.funraisinEvent.findUnique({ where: { id: filters.eventId } }))
-  )
-    throw new AppError("Funraisin event not found.", 404);
-  const eventFilter = filters.eventId
-    ? Prisma.sql`AND d."eventId" = ${filters.eventId}`
+  if (eventIds.length) {
+    const events = await db.funraisinEvent.findMany({
+      where: { id: { in: eventIds } },
+      select: { id: true },
+    });
+    if (events.length !== eventIds.length)
+      throw new AppError("Funraisin event not found.", 404);
+  }
+  const eventFilter = eventIds.length
+    ? Prisma.sql`AND d."eventId" IN (${Prisma.join(eventIds)})`
+    : Prisma.empty;
+  const registrationEventFilter = eventIds.length
+    ? Prisma.sql`AND r."eventId" IN (${Prisma.join(eventIds)})`
     : Prisma.empty;
   // ponytail: counts are recomputed for each 500-contact page under the 150,000-contact pull limit; materialize aggregates if larger audiences need faster pulls.
   const source =
@@ -104,7 +118,7 @@ export async function funraisinAudiencePage(
     JOIN "forcemultiplier"."FunraisinParticipant" p ON p."memberId" = r."memberId"
     WHERE TRUE
       ${filters.paidOnly ? Prisma.sql`AND r."isPaid"` : Prisma.empty}
-      ${filters.eventId ? Prisma.sql`AND r."eventId" = ${filters.eventId}` : Prisma.empty}
+      ${registrationEventFilter}
   `
       : Prisma.sql`
     SELECT d."personId" FROM "forcemultiplier"."FunraisinDonation" d
@@ -137,7 +151,7 @@ export async function funraisinAudiencePage(
     SELECT s."personId" AS "Id", s.total,
       stats.count, stats.amount::text, latest."donatedAt", latest.target, entrant."dateOfBirth",
       ${filters.people === "entrants" ? Prisma.sql`entrant.email` : Prisma.sql`latest.email`} AS "sourceEmail",
-      ${filters.eventId ? Prisma.sql`(SELECT name FROM "forcemultiplier"."FunraisinEvent" WHERE id = ${filters.eventId})` : filters.people === "donors" ? Prisma.sql`latest.event` : Prisma.sql`entrant.name`} AS event, entrant.username, entrant."eventKey"
+      ${filters.people === "donors" ? Prisma.sql`latest.event` : Prisma.sql`entrant.name`} AS event, entrant.username, entrant."eventKey"
     FROM selected s
     LEFT JOIN LATERAL (
       SELECT p.username, p."dateOfBirth", p.email, e."eventKey", e.name
@@ -146,7 +160,7 @@ export async function funraisinAudiencePage(
       JOIN "forcemultiplier"."FunraisinEvent" e ON e.id = r."eventId"
       WHERE ${filters.people === "entrants"} AND p."personId" = s."personId"
         ${filters.paidOnly ? Prisma.sql`AND r."isPaid"` : Prisma.empty}
-        ${filters.eventId ? Prisma.sql`AND r."eventId" = ${filters.eventId}` : Prisma.empty}
+        ${registrationEventFilter}
       ORDER BY e."eventDate" DESC NULLS LAST, r."historyId"::numeric DESC LIMIT 1
     ) entrant ON TRUE
     LEFT JOIN LATERAL (
