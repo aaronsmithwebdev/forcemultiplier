@@ -438,16 +438,6 @@ export function CampaignRecipients({
             : "")
         }
       />
-      {!review.serviceNotice &&
-        !sendState &&
-        review.consent &&
-        !review.consent.ready && (
-          <p role="status">
-            Marketing is waiting: {review.consent.reason}{" "}
-            <a href="/suppressions">Open Suppressions</a>. Consent is checked
-            again when you send.
-          </p>
-        )}
       {review.sourceArchiveId && !sendState && (
         <label className="archive-review-check">
           <input
