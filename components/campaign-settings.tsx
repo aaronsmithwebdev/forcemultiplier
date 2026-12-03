@@ -96,7 +96,7 @@ export function CampaignSettings({ id }: { id: string }) {
     setMessage("");
     try {
       await api(`campaigns/${id}`, "PATCH", values);
-      if (goNext) window.location.assign(`/campaigns/${id}/preview`);
+      if (goNext) window.location.assign(`/campaigns/${id}/audience`);
       else setMessage("Send settings saved.");
     } catch (cause) {
       setError((cause as Error).message);
@@ -280,7 +280,7 @@ export function CampaignSettings({ id }: { id: string }) {
               Save settings
             </Button>
             <Button busy={busy} onClick={() => void save(true)}>
-              Save and review <ArrowRight size={16} />
+              Save and select audience <ArrowRight size={16} />
             </Button>
           </div>
         </div>
@@ -288,9 +288,9 @@ export function CampaignSettings({ id }: { id: string }) {
       <div className="settings-note">
         <Mail size={18} />
         <p>
-          <strong>Review before sending.</strong> The next step lets you preview
-          desktop and mobile, send yourself a test, then choose included and
-          excluded audiences for the production send.
+          <strong>Select your audience next.</strong> Choose included audiences,
+          categories, and exclusions before sending. To send a test, save these
+          settings and return to Design email.
         </p>
       </div>
     </div>

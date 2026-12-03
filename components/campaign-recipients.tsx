@@ -13,8 +13,6 @@ import {
 import type { QueryGroup } from "../lib/query-builder";
 import { api, Button, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
-import { CampaignRecipientPreview } from "./campaign-recipient-preview";
-import type { TemplateContent } from "@templatical/types";
 import { ContactQueryBuilder } from "./query-builder";
 
 type Audience = {
@@ -47,7 +45,6 @@ type SendState = {
 };
 type Review = {
   sourceArchiveId: string | null;
-  consent: { ready: boolean; reason: string | null } | null;
   serviceNotice: boolean;
   audienceIds: string[];
   exclusionAudienceIds: string[];
@@ -84,6 +81,7 @@ function parseEmails(value: string) {
 
 function AudiencePicker({
   title,
+  description,
   optional = false,
   audiences,
   selected,
@@ -92,6 +90,7 @@ function AudiencePicker({
   onRemove,
 }: {
   title: string;
+  description: string;
   optional?: boolean;
   audiences: Audience[];
   selected: string[];
@@ -101,7 +100,6 @@ function AudiencePicker({
 }) {
   const date = useDate();
   const [search, setSearch] = useState("");
-  const [focused, setFocused] = useState(false);
   const chosen = selected.flatMap((id) => {
     const audience = audiences.find((item) => item.id === id);
     return audience ? [audience] : [];
@@ -120,6 +118,7 @@ function AudiencePicker({
       <h3>
         {title} {optional && <small>Optional</small>}
       </h3>
+      <p>{description}</p>
       <div className="audience-chips">
         {chosen.map((audience) => (
           <span key={audience.id}>
@@ -140,66 +139,65 @@ function AudiencePicker({
             </button>
           </span>
         ))}
+        {!chosen.length && (
+          <p className="audience-empty">
+            {optional ? "No audiences excluded" : "No audiences selected"}
+          </p>
+        )}
       </div>
-      <div
-        className="audience-search"
-        onFocus={() => setFocused(true)}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setFocused(false);
-        }}
-      >
+      <div className="audience-search">
         <div className="search-box">
           <Search size={16} />
           <input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search saved audiences…"
-            aria-label={`Search audiences to ${title.toLowerCase()}`}
+            placeholder={
+              optional
+                ? "Find an audience to exclude…"
+                : "Find an audience to send to…"
+            }
+            aria-label={
+              optional
+                ? "Search audiences to exclude"
+                : "Search audiences to send to"
+            }
           />
         </div>
-        {focused && (
-          <div className="audience-results">
-            {matches.map((audience) => (
-              <button
-                type="button"
-                key={audience.id}
-                disabled={!audience.snapshot}
-                onClick={() => {
-                  onAdd(audience.id);
-                  setSearch("");
-                }}
-              >
-                <span>
-                  <strong>{audience.name}</strong>
-                  <small>
-                    {audience.snapshot
-                      ? `${audience.snapshot.processed.toLocaleString()} in snapshot · ${date(audience.snapshot.finishedAt)}`
-                      : "Pull this audience from Salesforce first"}
-                  </small>
-                </span>
-                <Plus size={15} />
-              </button>
-            ))}
-            {!matches.length && <p>No matching available audiences.</p>}
-          </div>
-        )}
+        <div
+          className="audience-results"
+          role="group"
+          aria-label="Available audiences"
+        >
+          {matches.map((audience) => (
+            <button
+              type="button"
+              key={audience.id}
+              disabled={!audience.snapshot}
+              aria-label={`Add ${audience.name} to ${optional ? "exclusions" : "recipients"}`}
+              onClick={() => {
+                onAdd(audience.id);
+                setSearch("");
+              }}
+            >
+              <span>
+                <strong>{audience.name}</strong>
+                <small>
+                  {audience.snapshot
+                    ? `${audience.snapshot.processed.toLocaleString()} in snapshot · ${date(audience.snapshot.finishedAt)}`
+                    : "Pull this audience from Salesforce first"}
+                </small>
+              </span>
+              <Plus size={15} />
+            </button>
+          ))}
+          {!matches.length && <p>No matching available audiences.</p>}
+        </div>
       </div>
     </div>
   );
 }
 
-export function CampaignRecipients({
-  id,
-  getContent,
-  email,
-  beforeSend,
-}: {
-  id: string;
-  getContent?: () => TemplateContent;
-  email?: string;
-  beforeSend?: () => Promise<void>;
-}) {
+export function CampaignRecipients({ id }: { id: string }) {
   const date = useDate();
   const [review, setReview] = useState<Review | null>(null);
   const [included, setIncluded] = useState<string[]>([]);
@@ -390,7 +388,6 @@ export function CampaignRecipients({
     setSending(true);
     setError("");
     try {
-      await beforeSend?.();
       await api(`campaigns/${id}/send`, "POST", {
         audienceIds: included,
         exclusionAudienceIds: excluded,
@@ -416,14 +413,17 @@ export function CampaignRecipients({
     );
   const sendState = review.send;
   return (
-    <section className="card campaign-recipients">
+    <section
+      className="card campaign-recipients"
+      aria-label="Audience selection"
+    >
       <div className="section-toolbar">
         <div>
-          <h2>Choose recipients</h2>
+          <h2>Recipients</h2>
           <p>
             {review.serviceNotice
-              ? "Included audiences are combined. Marketing opt-outs may receive this service notice; audience, field, and manual exclusions still apply."
-              : "Included audiences are combined. Duplicates, opt-outs, and exclusions are removed automatically."}
+              ? "Select audiences for this service notice. Marketing opt-outs may be included; exclusions still apply."
+              : "Combine audiences, choose a subscription category, and exclude anyone who should not receive this email."}
           </p>
         </div>
         <span className="row-icon">
@@ -438,18 +438,6 @@ export function CampaignRecipients({
             : "")
         }
       />
-      {review.sourceArchiveId && !sendState && (
-        <label className="archive-review-check">
-          <input
-            type="checkbox"
-            checked={archiveReviewed}
-            onChange={(event) => setArchiveReviewed(event.target.checked)}
-          />
-          I reviewed the converted email at desktop and mobile widths, checked
-          its links, images, merge tags, footer and text, and sent myself a
-          test.
-        </label>
-      )}
       {sendState ? (
         <div
           className={`send-result ${["failed", "review"].includes(sendState.status) ? "failed" : ""}`}
@@ -489,37 +477,110 @@ export function CampaignRecipients({
         </div>
       ) : (
         <>
-          <div className="recipient-columns">
-            <AudiencePicker
-              title="Send to audiences"
-              audiences={review.audiences}
-              selected={included}
-              blocked={excluded}
-              onAdd={addIncluded}
-              onRemove={(audienceId) => {
-                setIncluded((values) =>
-                  values.filter((value) => value !== audienceId),
-                );
-                selectionChanged();
-              }}
-            />
-            <AudiencePicker
-              title="Exclude audiences by email address"
-              optional
-              audiences={review.audiences}
-              selected={excluded}
-              blocked={included}
-              onAdd={addExcluded}
-              onRemove={(audienceId) => {
-                setExcluded((values) =>
-                  values.filter((value) => value !== audienceId),
-                );
-                selectionChanged();
-              }}
-            />
+          <div className="recipient-section">
+            <div className="recipient-section-heading">
+              <span aria-hidden="true">1</span>
+              <div>
+                <h3>Who should receive this email?</h3>
+                <p>
+                  Choose one or more saved audiences and the email category.
+                </p>
+              </div>
+            </div>
+            <div className="recipient-columns">
+              <AudiencePicker
+                title="Send to audiences"
+                description="Audiences are combined and duplicate addresses are removed."
+                audiences={review.audiences}
+                selected={included}
+                blocked={excluded}
+                onAdd={addIncluded}
+                onRemove={(audienceId) => {
+                  setIncluded((values) =>
+                    values.filter((value) => value !== audienceId),
+                  );
+                  selectionChanged();
+                }}
+              />
+              <label className="recipient-category">
+                Email category
+                <select
+                  value={preferenceCategoryId ?? "unselected"}
+                  onChange={(event) => {
+                    setPreferenceCategoryId(event.target.value);
+                    selectionChanged();
+                  }}
+                >
+                  <option value="unselected" disabled>
+                    Choose a category
+                  </option>
+                  <option value="">No category</option>
+                  {review.preferenceCategories.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.title}
+                    </option>
+                  ))}
+                </select>
+                <small>
+                  Only subscribers opted in to the selected category are
+                  eligible.
+                </small>
+              </label>
+            </div>
+          </div>
+          <div className="recipient-section">
+            <div className="recipient-section-heading">
+              <span aria-hidden="true">2</span>
+              <div>
+                <h3>Who should be excluded?</h3>
+                <p>
+                  These rules remove matching email addresses from the send.
+                </p>
+              </div>
+            </div>
+            <div className="recipient-columns">
+              <AudiencePicker
+                title="Exclude audiences"
+                description="Remove everyone in an audience by email address."
+                optional
+                audiences={review.audiences}
+                selected={excluded}
+                blocked={included}
+                onAdd={addExcluded}
+                onRemove={(audienceId) => {
+                  setExcluded((values) =>
+                    values.filter((value) => value !== audienceId),
+                  );
+                  selectionChanged();
+                }}
+              />
+              <fieldset className="recipient-category-exclusions">
+                <legend>Exclude people opted in to categories</legend>
+                <p>Optional · remove subscribers to any selected category.</p>
+                <div className="recipient-category-list">
+                  {review.preferenceCategories.map((category) => (
+                    <label key={category.id} className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={preferenceExclusionIds.includes(category.id)}
+                        onChange={(event) => {
+                          setPreferenceExclusionIds((ids) =>
+                            event.target.checked
+                              ? [...ids, category.id]
+                              : ids.filter((id) => id !== category.id),
+                          );
+                          selectionChanged();
+                        }}
+                      />
+                      {category.title}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            </div>
             {!!inheritedExclusions.length && (
-              <p className="muted">
-                Automatically excluded by included audiences:{" "}
+              <p className="recipient-inherited">
+                Also excluded by the selected audiences:{" "}
                 {inheritedExclusions
                   .map(
                     (audienceId) =>
@@ -528,112 +589,66 @@ export function CampaignRecipients({
                       )?.name ?? audienceId,
                   )
                   .join(", ")}
-                . Matching email addresses are excluded even when another
-                Contact has the same address.
+                . Matching email addresses are removed even when another Contact
+                has the same address.
               </p>
             )}
           </div>
-          <div className="recipient-columns">
-            <label>
-              Email category
-              <select
-                value={preferenceCategoryId ?? "unselected"}
-                onChange={(event) => {
-                  setPreferenceCategoryId(event.target.value);
-                  selectionChanged();
-                }}
-              >
-                <option value="unselected" disabled>
-                  Choose a category
-                </option>
-                <option value="">No category</option>
-                {review.preferenceCategories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.title}
-                  </option>
-                ))}
-              </select>
-              <small>
-                Only subscribers opted in to the selected category are eligible.
-              </small>
-            </label>
-            <fieldset>
-              <legend>Exclude people opted in to categories</legend>
-              {review.preferenceCategories.map((category) => (
-                <label key={category.id} className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={preferenceExclusionIds.includes(category.id)}
-                    onChange={(event) => {
-                      setPreferenceExclusionIds((ids) =>
-                        event.target.checked
-                          ? [...ids, category.id]
-                          : ids.filter((id) => id !== category.id),
-                      );
-                      selectionChanged();
-                    }}
-                  />
-                  {category.title}
-                </label>
-              ))}
-            </fieldset>
-          </div>
-          {!!included.length && (
-            <div className="campaign-rule-builder">
-              <ContactQueryBuilder
-                initialRules={review.exclusionRules || emptyRules}
-                allowedFields={allowedFields}
-                onRulesChange={updateRules}
-                onValidityChange={updateRulesValidity}
-                title="Exclude by Contact field values"
-                description="Add conditions and groups. Anyone matching these rules is excluded. Only fields stored in every selected audience snapshot are available."
-              />
+          <div className="recipient-section">
+            <div className="recipient-section-heading">
+              <span aria-hidden="true">3</span>
+              <div>
+                <h3>Fine-tune exclusions</h3>
+                <p>
+                  Optional rules for Contact fields or individual addresses.
+                </p>
+              </div>
             </div>
-          )}
-          <label className="manual-exclusions">
-            Individual email exclusions{" "}
-            <small>
-              Optional · paste comma/newline separated addresses or upload
-              CSV/TXT
-            </small>
-            <textarea
-              rows={4}
-              value={manual}
-              onChange={(event) => {
-                setManual(event.target.value);
-                setCounts(null);
-              }}
-              placeholder="person@example.org"
-            />
-            <span className="file-button">
-              <FileUp size={15} /> Add from file
-              <input
-                type="file"
-                accept=".csv,.txt,text/csv,text/plain"
-                onChange={(event) => void readFile(event.target.files?.[0])}
+            {!!included.length && (
+              <div className="campaign-rule-builder">
+                <ContactQueryBuilder
+                  initialRules={review.exclusionRules || emptyRules}
+                  allowedFields={allowedFields}
+                  onRulesChange={updateRules}
+                  onValidityChange={updateRulesValidity}
+                  title="Exclude by Contact field values"
+                  description="Add conditions and groups. Anyone matching these rules is excluded. Only fields stored in every selected audience snapshot are available."
+                />
+              </div>
+            )}
+            <label className="manual-exclusions">
+              Individual email exclusions{" "}
+              <small>Paste addresses separated by commas or new lines.</small>
+              <textarea
+                rows={4}
+                value={manual}
+                onChange={(event) => {
+                  setManual(event.target.value);
+                  setCounts(null);
+                }}
+                placeholder="person@example.org"
               />
-            </span>
-          </label>
-          {getContent && email && (
-            <CampaignRecipientPreview
-              id={id}
-              email={email}
-              getContent={getContent}
-              disabled={
-                sending ||
-                !rulesValid ||
-                !!parsed.invalid.length ||
-                preferenceCategoryId === null
-              }
-              selection={{
-                audienceIds: included,
-                exclusionAudienceIds: excluded,
-                manualExclusions: parsed.emails,
-                exclusionRules: rules,
-                preferenceCategoryId,
-                preferenceExclusionIds,
-              }}
-            />
+              <span className="file-button">
+                <FileUp size={15} /> Add from CSV or TXT
+                <input
+                  type="file"
+                  accept=".csv,.txt,text/csv,text/plain"
+                  onChange={(event) => void readFile(event.target.files?.[0])}
+                />
+              </span>
+            </label>
+          </div>
+          {review.sourceArchiveId && (
+            <label className="archive-review-check">
+              <input
+                type="checkbox"
+                checked={archiveReviewed}
+                onChange={(event) => setArchiveReviewed(event.target.checked)}
+              />
+              I reviewed the converted email at desktop and mobile widths,
+              checked its links, images, merge tags, footer and text, and sent
+              myself a test.
+            </label>
           )}
           <div className="recipient-summary">
             <div>
@@ -642,7 +657,7 @@ export function CampaignRecipients({
                 {counting ? "…" : (counts?.recipients.toLocaleString() ?? "—")}
               </strong>
             </div>
-            {counts && (
+            {counts ? (
               <p>
                 {counts.source.toLocaleString()} source rows ·{" "}
                 {counts.duplicates.toLocaleString()} duplicates ·{" "}
@@ -666,6 +681,12 @@ export function CampaignRecipients({
                 {review.serviceNotice && counts.marketingOptOutsIncluded
                   ? ` · ${counts.marketingOptOutsIncluded.toLocaleString()} marketing opt-outs included`
                   : ""}
+              </p>
+            ) : (
+              <p role="status">
+                {counting
+                  ? "Calculating eligible recipients…"
+                  : "Select an audience and email category to see the final count."}
               </p>
             )}
             <Button

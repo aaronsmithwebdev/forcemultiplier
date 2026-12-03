@@ -1,11 +1,10 @@
-import { CampaignEditor } from "@/components/campaign-editor";
-import { requireSession } from "@/lib/auth";
+import { redirect } from "next/navigation";
 
 export default async function Page({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const [{ id }, user] = await Promise.all([params, requireSession()]);
-  return <CampaignEditor id={id} email={user.email || ""} preview />;
+  const { id } = await params;
+  redirect(`/campaigns/${id}/audience`);
 }

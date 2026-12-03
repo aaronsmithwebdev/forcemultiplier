@@ -437,7 +437,14 @@ summary {
   align-items: flex-start;
   display: flex;
   gap: 10px;
-  margin: 16px 26px;
+  margin: 0;
+  padding: 20px 26px;
+  border-top: 1px solid var(--line);
+}
+.archive-review-check input {
+  flex: 0 0 auto;
+  margin: 3px 0 0;
+  width: auto;
 }
 .campaign-create-card {
   margin-bottom: 24px;
@@ -512,7 +519,6 @@ summary {
   background: var(--green);
   color: white;
 }
-.preview-callout,
 .settings-note {
   align-items: flex-start;
   background: #edf3e8;
@@ -524,13 +530,9 @@ summary {
   margin-bottom: 13px;
   padding: 13px 16px;
 }
-.preview-callout p,
 .settings-note p {
   font-size: 11px;
   margin-top: 2px;
-}
-.preview-callout b {
-  color: var(--ink);
 }
 .campaign-next-actions {
   align-items: center;
@@ -549,38 +551,81 @@ summary {
   position: sticky;
   z-index: 5;
 }
-.campaign-next-actions > span {
-  align-items: center;
-  color: var(--muted);
-  display: flex;
-  font-size: 11px;
-  gap: 7px;
-  margin-left: auto;
-  order: -1;
+.campaign-audience-page {
+  margin: 0 auto;
+  max-width: 1180px;
 }
-.campaign-recipients {
-  margin-top: 24px;
+.campaign-audience-heading {
+  align-items: flex-end;
+  display: flex;
+  gap: 20px;
+  justify-content: space-between;
+  margin: 28px 0 20px;
+}
+.campaign-audience-heading h1 {
+  font-size: 30px;
+}
+.campaign-audience-heading p {
+  margin-top: 5px;
+}
+.campaign-recipients > .notice {
+  margin: 18px 26px 0;
+}
+.recipient-section {
+  border-bottom: 1px solid var(--line);
+  padding: 24px 26px 28px;
+}
+.recipient-section-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.recipient-section-heading > span {
+  align-items: center;
+  background: var(--mint);
+  border-radius: 50%;
+  color: var(--green);
+  display: flex;
+  flex: 0 0 28px;
+  font-size: 12px;
+  font-weight: 700;
+  height: 28px;
+  justify-content: center;
+}
+.recipient-section-heading h3 {
+  font-size: 15px;
+}
+.recipient-section-heading p {
+  font-size: 12px;
+  margin-top: 3px;
 }
 .recipient-columns {
   display: grid;
-  gap: 24px;
+  gap: 26px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  padding: 4px 26px 18px;
+}
+.recipient-category {
+  margin: 0;
 }
 .audience-picker h3 {
-  font-size: 12px;
-  font-weight: 650;
-  margin-bottom: 9px;
+  font-size: 13px;
+  margin-bottom: 4px;
 }
 .audience-picker h3 small,
 .manual-exclusions > small {
   color: var(--muted);
   font-weight: 400;
 }
+.audience-picker > p,
+.recipient-category-exclusions > p {
+  font-size: 12px;
+  margin-bottom: 12px;
+}
 .audience-chips {
   display: grid;
   gap: 7px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .audience-chips > span {
   align-items: center;
@@ -608,8 +653,13 @@ summary {
   display: flex;
   padding: 4px;
 }
-.audience-search {
-  position: relative;
+.audience-empty {
+  background: #f8faf7;
+  border: 1px dashed #d9e2d7;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 13px 12px;
 }
 .audience-search .search-box {
   width: 100%;
@@ -618,15 +668,10 @@ summary {
   background: white;
   border: 1px solid var(--line);
   border-radius: 7px;
-  box-shadow: var(--shadow);
-  left: 0;
   max-height: 280px;
+  margin-top: 8px;
   overflow-y: auto;
   padding: 4px;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 5px);
-  z-index: 20;
 }
 .audience-results button {
   align-items: center;
@@ -659,21 +704,68 @@ summary {
   font-size: 11px;
   padding: 10px;
 }
-.campaign-rule-builder {
-  border-top: 1px solid var(--line);
+.recipient-category-exclusions {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+.recipient-category-exclusions legend {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0;
+}
+.recipient-category-exclusions > p {
   margin-top: 4px;
-  padding: 0 26px 22px;
+}
+.recipient-category-list {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.recipient-category-list .checkbox-row {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: flex;
+  font-size: 12px;
+  gap: 9px;
+  margin: 0;
+  min-height: 40px;
+  padding: 8px 10px;
+}
+.recipient-category-list input {
+  flex: 0 0 auto;
+  margin: 0;
+  width: auto;
+}
+.recipient-category-list .checkbox-row:has(input:checked) {
+  background: #f5f8f2;
+  border-color: #a9c4a9;
+}
+.recipient-inherited {
+  background: #f6f8f3;
+  border-radius: 7px;
+  font-size: 12px;
+  margin-top: 18px;
+  padding: 12px 14px;
+}
+.campaign-rule-builder {
+  margin-bottom: 20px;
 }
 .campaign-rule-builder .contact-query-builder {
-  margin-top: 22px;
+  margin-top: 0;
 }
 .manual-exclusions {
+  margin: 0;
+}
+.campaign-rule-builder + .manual-exclusions {
   border-top: 1px solid var(--line);
-  margin: 0 26px 20px;
   padding-top: 20px;
 }
 .manual-exclusions textarea {
   resize: vertical;
+  max-width: 680px;
 }
 .file-button {
   align-items: center;
@@ -692,19 +784,21 @@ summary {
   background: #f5f7f3;
   border-top: 1px solid var(--line);
   display: flex;
-  gap: 18px;
-  padding: 17px 26px;
+  gap: 20px;
+  padding: 21px 26px;
 }
 .recipient-summary > div small,
 .recipient-summary > div strong {
   display: block;
 }
 .recipient-summary > div strong {
-  font-size: 24px;
+  font-size: 30px;
+  line-height: 1.15;
 }
 .recipient-summary p {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+  max-width: 520px;
 }
 .recipient-summary .button {
   margin-left: auto;
@@ -2722,8 +2816,13 @@ td strong {
     padding-left: 20px;
     padding-right: 20px;
   }
-  .recipient-columns {
+  .recipient-columns,
+  .recipient-category-list {
     grid-template-columns: 1fr;
+  }
+  .campaign-audience-heading {
+    align-items: flex-start;
+    flex-direction: column;
   }
   .recipient-summary {
     align-items: flex-start;
@@ -2743,27 +2842,6 @@ td strong {
   .campaign-steps a {
     font-size: 10px;
   }
-}
-
-.recipient-personalisation {
-  padding: 24px 0;
-  border-top: 1px solid var(--line);
-}
-.recipient-sample-options {
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 16px 0;
-}
-.recipient-preview-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-  gap: 20px;
-}
-.recipient-email-preview {
-  width: 100%;
-  height: 640px;
-  border: 0;
-  background: #f3f5f1;
 }
 
 .audience-import-body {

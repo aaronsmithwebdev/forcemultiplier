@@ -5,7 +5,7 @@ const steps = [
   ["name", "Campaign name"],
   ["design", "Design email"],
   ["settings", "Send settings"],
-  ["preview", "Review & send"],
+  ["audience", "Select audience"],
 ] as const;
 
 export function CampaignSteps({
@@ -20,10 +20,7 @@ export function CampaignSteps({
     <ol className="campaign-steps" aria-label="Campaign creation progress">
       {steps.map(([key, label], index) => {
         const complete = index < currentIndex;
-        const href =
-          key === "name"
-            ? "/campaigns"
-            : `/campaigns/${id}/${key === "preview" ? "preview" : key}`;
+        const href = key === "name" ? "/campaigns" : `/campaigns/${id}/${key}`;
         return (
           <li key={key} className={key === current ? "active" : ""}>
             <a href={href} aria-current={key === current ? "step" : undefined}>

@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Eye, Send } from "lucide-react";
+import { ArrowLeft, ArrowRight, Eye } from "lucide-react";
 import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { MergeTag, TemplateContent } from "@templatical/types";
 import type { ImportReport } from "@templatical/import-html";
@@ -9,21 +9,12 @@ import "@templatical/editor/style.css";
 import { api, Button, Loading, Notice } from "./common";
 import { CampaignSteps } from "./campaign-steps";
 import { templateMediaProvider } from "./template-media";
-import { CampaignRecipients } from "./campaign-recipients";
 import { FooterPicker, type FooterOption } from "./footer-picker";
 import { FooterPreview } from "./footer-preview";
 import { footerLayout } from "@/lib/email-layout";
 import { customizeTemplaticalEditor } from "./templatical-editor";
 
-export function CampaignEditor({
-  id,
-  email,
-  preview = false,
-}: {
-  id: string;
-  email: string;
-  preview?: boolean;
-}) {
+export function CampaignEditor({ id, email }: { id: string; email: string }) {
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<TemplaticalEditor | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,7 +60,7 @@ export function CampaignEditor({
         ] = await Promise.all([
           api("templates/merge-tags"),
           api(`campaigns/${id}`),
-          preview ? Promise.resolve([]) : api("footers"),
+          api("footers"),
         ]);
         if (cancelled || !container.current) return;
         setFooters(footerRows);
@@ -138,10 +129,10 @@ export function CampaignEditor({
       stopIssueTooltips();
       editor?.unmount();
     };
-  }, [email, id, preview, footerRevision]);
+  }, [email, id, footerRevision]);
 
   useEffect(() => {
-    if (preview || !designContent || loading || changingFooter) return;
+    if (!designContent || loading || changingFooter) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       setPreviewError("");
@@ -159,7 +150,7 @@ export function CampaignEditor({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [id, preview, designContent, footerId, loading, changingFooter]);
+  }, [id, designContent, footerId, loading, changingFooter]);
 
   async function chooseFooter(nextId: string | null) {
     if (!editorRef.current || saving || nextId === footerId) return;
@@ -182,13 +173,13 @@ export function CampaignEditor({
     }
   }
 
-  async function saveAndGoTo(destination = "settings") {
+  async function saveAndGoTo() {
     if (!editorRef.current) return;
     setSaving(true);
     setError("");
     try {
       await editorRef.current.save();
-      window.location.assign(`/campaigns/${id}/${destination}`);
+      window.location.assign(`/campaigns/${id}/settings`);
     } catch (cause) {
       setError((cause as Error).message);
       setSaving(false);
@@ -229,30 +220,10 @@ export function CampaignEditor({
           <ArrowLeft size={15} /> Campaigns
         </Link>
         <span>
-          {preview ? (
-            <>
-              <Eye size={15} /> Use Preview for desktop/mobile, then Test
-            </>
-          ) : (
-            <>Save your design before continuing</>
-          )}
+          <Eye size={15} /> Preview here; tests need saved send settings
         </span>
       </div>
-      <CampaignSteps id={id} current={preview ? "preview" : "design"} />
-      {preview && (
-        <div className="preview-callout">
-          <Eye size={20} />
-          <div>
-            <strong>Check both screen sizes</strong>
-            <p>
-              Select <b>Preview</b> in the editor header and switch between
-              Desktop and Mobile. Select <b>Test</b> to send the current design
-              to {email} through Resend. To check real merge values, choose your
-              send audiences below and use Preview as recipients.
-            </p>
-          </div>
-        </div>
-      )}
+      <CampaignSteps id={id} current="design" />
       <Notice message={error} />
       {archive && (
         <section className="card archive-conversion-report">
@@ -281,7 +252,7 @@ export function CampaignEditor({
         {loading && <Loading />}
         <div ref={container} className="templatical-container" />
       </div>
-      {!preview && designContent && (
+      {designContent && (
         <section className="card campaign-footer-picker">
           <div className="section-toolbar">
             <div>
@@ -332,19 +303,7 @@ export function CampaignEditor({
           </div>
         </section>
       )}
-      <div
-        className={`campaign-next-actions ${preview ? "" : "campaign-design-actions"}`}
-      >
-        {!preview && (
-          <Button
-            variant="secondary"
-            busy={saving}
-            disabled={loading}
-            onClick={() => void saveAndGoTo("preview")}
-          >
-            <Eye size={16} /> Preview as recipients
-          </Button>
-        )}
+      <div className="campaign-next-actions campaign-design-actions">
         {archive && (
           <Button
             variant="secondary"
@@ -355,44 +314,10 @@ export function CampaignEditor({
             Save as template
           </Button>
         )}
-        <Button
-          busy={saving}
-          variant={preview ? "secondary" : ""}
-          onClick={() => void saveAndGoTo()}
-        >
-          {preview ? (
-            <>
-              <ArrowLeft size={16} /> Send settings
-            </>
-          ) : (
-            <>
-              Save and continue <ArrowRight size={16} />
-            </>
-          )}
+        <Button busy={saving} onClick={() => void saveAndGoTo()}>
+          Save and continue <ArrowRight size={16} />
         </Button>
-        {preview && (
-          <span>
-            <Send size={15} /> Test sends are restricted to your signed-in
-            address.
-          </span>
-        )}
       </div>
-      {preview && (
-        <CampaignRecipients
-          id={id}
-          email={email}
-          getContent={() => {
-            if (!editorRef.current)
-              throw new Error("Wait for the email editor to finish loading.");
-            return editorRef.current.getContent();
-          }}
-          beforeSend={async () => {
-            if (!editorRef.current)
-              throw new Error("Wait for the email editor to finish loading.");
-            await editorRef.current.save();
-          }}
-        />
-      )}
     </div>
   );
 }
