@@ -2786,6 +2786,13 @@ td strong {
   max-height: 60px;
   object-fit: contain;
 }
+.subscriber-brand .business-logo {
+  height: 108px;
+  width: auto;
+  max-height: none;
+  max-width: min(280px, 100%);
+  object-position: left center;
+}
 .subscriber-brand {
   display: flex;
   align-items: center;

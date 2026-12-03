@@ -66,14 +66,15 @@ export function SubscriberPreferences({
       <header className="subscriber-header">
         {(businessName || logoUrl) && (
           <div className="subscriber-brand">
-            {logoUrl && (
+            {logoUrl ? (
               <img
                 className="business-logo"
                 src={logoUrl}
-                alt={businessName ? "" : "Business logo"}
+                alt={businessName || "Business logo"}
               />
-            )}{" "}
-            {businessName && <strong>{businessName}</strong>}
+            ) : (
+              <strong>{businessName}</strong>
+            )}
           </div>
         )}
         <h1>Manage email preferences</h1>
