@@ -5,34 +5,55 @@ import {
   Layers3,
   Send,
   UsersRound,
-  List,
-  Mail,
-  FilePenLine,
-  PlugZap,
-  Activity,
   LogOut,
   ChevronRight,
+  ChevronDown,
   ShieldCheck,
   Settings,
-  SlidersHorizontal,
-  PanelBottom,
-  CalendarDays,
+  Database,
+  Mail,
 } from "lucide-react";
 import { api } from "./common";
-const links = [
+const primaryLinks = [
   ["/audiences", "Audiences", UsersRound],
-  ["/events", "Funraisin events", CalendarDays],
   ["/campaigns", "Campaigns", Send],
-  ["/templates", "Email templates", FilePenLine],
-  ["/footers", "Email footers", PanelBottom],
-  ["/suppressions", "Suppressions", ShieldCheck],
-  ["/preferences", "Preferences", SlidersHorizontal],
-  ["/archive", "Email archive", Mail],
-  ["/lists", "Constant Contact lists", List],
-  ["/resubscriptions", "Resubscriptions", UsersRound],
-  ["/activity", "Pull history", Activity],
-  ["/connections", "Connections", PlugZap],
-  ["/settings", "Settings", Settings],
+] as const;
+const groups = [
+  {
+    label: "Audience data",
+    icon: Database,
+    links: [
+      ["/events", "Funraisin events"],
+      ["/lists", "Constant Contact lists"],
+      ["/activity", "Pull history"],
+    ],
+  },
+  {
+    label: "Email tools",
+    icon: Mail,
+    links: [
+      ["/templates", "Email templates"],
+      ["/footers", "Email footers"],
+      ["/archive", "Email archive"],
+    ],
+  },
+  {
+    label: "Contact controls",
+    icon: ShieldCheck,
+    links: [
+      ["/preferences", "Preferences"],
+      ["/suppressions", "Suppressions"],
+      ["/resubscriptions", "Resubscriptions"],
+    ],
+  },
+  {
+    label: "Workspace",
+    icon: Settings,
+    links: [
+      ["/connections", "Connections"],
+      ["/settings", "Settings"],
+    ],
+  },
 ] as const;
 export function Shell({
   children,
@@ -68,12 +89,13 @@ export function Shell({
             <LogOut size={15} />
           </button>
         </div>
-        <nav>
-          {links.map(([href, label, Icon]) => (
+        <nav key={pathname} aria-label="Main navigation">
+          {primaryLinks.map(([href, label, Icon]) => (
             <Link
               key={href}
               href={href}
               className={pathname.startsWith(href) ? "active" : ""}
+              aria-current={pathname.startsWith(href) ? "page" : undefined}
             >
               <Icon size={18} />
               {label}
@@ -82,6 +104,33 @@ export function Shell({
               )}
             </Link>
           ))}
+          <div className="nav-divider" aria-hidden="true" />
+          {groups.map(({ label, icon: Icon, links }) => {
+            const active = links.some(([href]) => pathname.startsWith(href));
+            return (
+              <details key={label} name="sidebar-groups" open={active}>
+                <summary className={active ? "active" : ""}>
+                  <Icon size={18} />
+                  {label}
+                  <ChevronDown size={15} className="nav-arrow" />
+                </summary>
+                <div className="nav-submenu">
+                  {links.map(([href, itemLabel]) => (
+                    <Link
+                      key={href}
+                      href={href}
+                      className={pathname.startsWith(href) ? "active" : ""}
+                      aria-current={
+                        pathname.startsWith(href) ? "page" : undefined
+                      }
+                    >
+                      {itemLabel}
+                    </Link>
+                  ))}
+                </div>
+              </details>
+            );
+          })}
         </nav>
         <div className="sidebar-bottom">
           <button

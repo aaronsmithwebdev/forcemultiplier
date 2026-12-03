@@ -142,6 +142,7 @@ summary {
   display: flex;
   flex-direction: column;
   padding: 31px 21px 15px;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -170,26 +171,57 @@ summary {
 .sidebar nav {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  margin-top: 36px;
+  gap: 4px;
+  margin-top: 32px;
 }
-.sidebar nav a {
+.sidebar nav a,
+.sidebar nav summary {
   display: flex;
   align-items: center;
   gap: 11px;
-  font-size: 12px;
-  padding: 12px 11px;
+  font-size: 13px;
+  padding: 11px;
   color: #bfd0c4;
   border: 1px solid transparent;
   border-radius: 6px;
 }
-.sidebar nav a.active {
+.sidebar nav summary {
+  list-style: none;
+}
+.sidebar nav summary::-webkit-details-marker {
+  display: none;
+}
+.sidebar nav a:hover,
+.sidebar nav summary:hover {
+  background: #ffffff0b;
+  color: #f4f6eb;
+}
+.sidebar nav a.active,
+.sidebar nav summary.active {
   background: #ffffff10;
   border-color: #ffffff15;
   color: #f4f6eb;
 }
+.sidebar nav details[open] summary .nav-arrow {
+  transform: rotate(180deg);
+}
+.nav-divider {
+  height: 1px;
+  margin: 11px 10px;
+  background: #ffffff1c;
+}
+.nav-submenu {
+  margin: 2px 0 8px 19px;
+  padding-left: 12px;
+  border-left: 1px solid #ffffff2b;
+}
+.sidebar nav .nav-submenu a {
+  padding: 8px 10px;
+  font-size: 12px;
+}
 .nav-arrow {
   margin-left: auto;
+  flex-shrink: 0;
 }
 .sidebar-bottom {
   margin-top: auto;
@@ -2548,20 +2580,14 @@ td strong {
     display: none;
   }
   .sidebar nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    margin-top: 17px;
-    gap: 5px;
+    margin-top: 16px;
   }
-  .sidebar nav a {
-    font-size: 10px;
-    padding: 9px;
+  .sidebar nav a,
+  .sidebar nav summary {
+    padding: 9px 11px;
   }
   .sidebar nav svg {
-    width: 15px;
-  }
-  .nav-arrow {
-    display: none;
+    width: 17px;
   }
   .main-shell {
     margin: 0;
