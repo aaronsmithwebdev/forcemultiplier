@@ -289,15 +289,16 @@ export async function recipientRows(
       ${manualMatch} AS "manuallyExcluded",
       (EXISTS (
         SELECT 1 FROM "forcemultiplier"."Suppression" s
-        WHERE (s.email = i.email OR EXISTS (
-          SELECT 1 FROM "forcemultiplier"."PersonEmail" pe
-          JOIN candidates c ON c."currentPersonId" = pe."personId"
-          WHERE c."normalizedEmail" = i.email AND pe.email = s.email
-            AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
-              WHERE consent.email=i.email AND consent.status='completed'
-              AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt")
-        ))
+        WHERE s.email = i.email AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
+      ) OR EXISTS (
+        SELECT 1 FROM candidates c
+        JOIN "forcemultiplier"."PersonEmail" pe ON pe."personId" = c."currentPersonId"
+        JOIN "forcemultiplier"."Suppression" s ON s.email = pe.email
+        WHERE c."normalizedEmail" = i.email
           AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
+          AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
+            WHERE consent.email=i.email AND consent.status='completed'
+              AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt")
       ) OR EXISTS (
         SELECT 1 FROM "forcemultiplier"."UnsubscribeEvent" u
         WHERE LOWER(u.email) = i.email

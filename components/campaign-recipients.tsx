@@ -6,7 +6,6 @@ import {
   Plus,
   Search,
   Send,
-  Users,
   X,
   XCircle,
 } from "lucide-react";
@@ -432,9 +431,6 @@ export function CampaignRecipients({ id }: { id: string }) {
               : "Combine audiences, choose a subscription category, and exclude anyone who should not receive this email."}
           </p>
         </div>
-        <span className="row-icon">
-          <Users size={18} />
-        </span>
       </div>
       <Notice
         message={
@@ -491,7 +487,7 @@ export function CampaignRecipients({ id }: { id: string }) {
                   : "Eligible email addresses"}
               </small>
               <strong>
-                {counting ? "…" : (counts?.recipients.toLocaleString() ?? "—")}
+                {counting ? "…" : (counts?.recipients ?? 0).toLocaleString()}
               </strong>
               <p>
                 {!included.length
