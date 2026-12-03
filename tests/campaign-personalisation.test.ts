@@ -157,16 +157,34 @@ test("category inclusion and preference exclusions share the recipient query", a
 });
 
 test("recipient counts include inherited exclusions without saving them as manual choices", async (t) => {
-  const { queries } = setup(t, ["inherited"]);
+  const { queries, rows } = setup(t, ["inherited"]);
+  rows[1].audienceExcluded = true;
   let saved: any;
   mock(t, db.campaign, "update", async ({ data }: any) => {
     saved = data;
     return { serviceNotice: false };
   });
   const counts = await saveAndPreviewCampaignAudience("campaign-1", selection);
-  assert.equal(counts.recipients, 2);
+  assert.equal(counts.recipients, 1);
+  assert.equal(counts.excluded, 1);
   assert.ok(queries[0].values.includes("run-inherited"));
   assert.deepEqual(saved.exclusionAudienceIds, ["excluded"]);
+});
+
+test("removing every included audience saves the empty selection", async (t) => {
+  const { queries } = setup(t);
+  let saved: any;
+  mock(t, db.campaign, "update", async ({ data }: any) => {
+    saved = data;
+    return { serviceNotice: false };
+  });
+  const counts = await saveAndPreviewCampaignAudience("campaign-1", {
+    ...selection,
+    audienceIds: [],
+  });
+  assert.deepEqual(saved.audienceIds, []);
+  assert.equal(counts.recipients, 0);
+  assert.equal(queries.length, 0);
 });
 
 test("an inherited exclusion without a completed pull blocks campaign preview", async (t) => {

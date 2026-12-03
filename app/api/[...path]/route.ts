@@ -583,7 +583,9 @@ async function handle(
       if (p[2] === "review" && p.length === 3 && method === "GET")
         return json(await campaignAudienceOptions(id));
       if (p[2] === "recipients" && p.length === 3 && method === "POST") {
-        const data = audienceSelection.parse(await body(request, 1_500_000));
+        const data = audienceSelection
+          .extend({ audienceIds: z.array(templateId).max(100) })
+          .parse(await body(request, 1_500_000));
         return json(await saveAndPreviewCampaignAudience(id, data));
       }
       if (p[2] === "send" && p.length === 3 && method === "POST") {

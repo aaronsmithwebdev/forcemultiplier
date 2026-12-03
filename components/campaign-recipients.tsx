@@ -272,34 +272,34 @@ export function CampaignRecipients({ id }: { id: string }) {
     if (
       !review ||
       locked ||
-      !included.length ||
-      preferenceCategoryId === null ||
-      parsed.invalid.length ||
-      !rulesValid
+      (included.length > 0 && (parsed.invalid.length || !rulesValid))
     )
       return;
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      setCounting(true);
-      setError("");
-      api(`campaigns/${id}/recipients`, "POST", {
-        audienceIds: included,
-        exclusionAudienceIds: excluded,
-        manualExclusions: parsed.emails,
-        exclusionRules: rules,
-        preferenceCategoryId,
-        preferenceExclusionIds,
-      })
-        .then((next) => {
-          if (!cancelled) setCounts(next);
+    setCounting(true);
+    const timer = window.setTimeout(
+      () => {
+        setError("");
+        api(`campaigns/${id}/recipients`, "POST", {
+          audienceIds: included,
+          exclusionAudienceIds: excluded,
+          manualExclusions: parsed.emails,
+          exclusionRules: rules,
+          preferenceCategoryId,
+          preferenceExclusionIds,
         })
-        .catch((cause) => {
-          if (!cancelled) setError(cause.message);
-        })
-        .finally(() => {
-          if (!cancelled) setCounting(false);
-        });
-    }, 450);
+          .then((next) => {
+            if (!cancelled) setCounts(next);
+          })
+          .catch((cause) => {
+            if (!cancelled) setError(cause.message);
+          })
+          .finally(() => {
+            if (!cancelled) setCounting(false);
+          });
+      },
+      included.length ? 450 : 0,
+    );
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -355,10 +355,14 @@ export function CampaignRecipients({ id }: { id: string }) {
   const updateRules = useCallback((next: QueryGroup) => {
     setRules(next);
     setCounts(null);
+    setCounting(false);
   }, []);
   const updateRulesValidity = useCallback((valid: boolean) => {
     setRulesValid(valid);
-    if (!valid) setCounts(null);
+    if (!valid) {
+      setCounts(null);
+      setCounting(false);
+    }
   }, []);
 
   async function readFile(file?: File) {
@@ -366,6 +370,7 @@ export function CampaignRecipients({ id }: { id: string }) {
     const text = await file.text();
     const merged = [...parseEmails(manual).emails, ...parseEmails(text).emails];
     setManual([...new Set(merged)].join("\n"));
+    selectionChanged();
   }
 
   async function send() {
@@ -374,6 +379,7 @@ export function CampaignRecipients({ id }: { id: string }) {
       !counts?.recipients ||
       parsed.invalid.length ||
       !rulesValid ||
+      (!review.serviceNotice && preferenceCategoryId === null) ||
       (review.sourceArchiveId && !archiveReviewed)
     )
       return;
@@ -477,6 +483,47 @@ export function CampaignRecipients({ id }: { id: string }) {
         </div>
       ) : (
         <>
+          <div className="recipient-total" role="status" aria-live="polite">
+            <div>
+              <small>
+                {!review.serviceNotice && preferenceCategoryId === null
+                  ? "Eligible emails before category"
+                  : "Eligible email addresses"}
+              </small>
+              <strong>
+                {counting ? "…" : (counts?.recipients.toLocaleString() ?? "—")}
+              </strong>
+              <p>
+                {!included.length
+                  ? "Choose an audience to see the total."
+                  : !review.serviceNotice && preferenceCategoryId === null
+                    ? "Choose an email category to refine this total before sending."
+                    : "Unique email addresses after all selected exclusions."}
+              </p>
+            </div>
+            {counts && !counting && (
+              <div className="recipient-total-details">
+                <span>
+                  <b>{(counts.source - counts.duplicates).toLocaleString()}</b>
+                  Unique in audiences
+                </span>
+                <span>
+                  <b>{counts.duplicates.toLocaleString()}</b>
+                  Duplicate entries
+                </span>
+                <span>
+                  <b>
+                    {(
+                      counts.source -
+                      counts.duplicates -
+                      counts.recipients
+                    ).toLocaleString()}
+                  </b>
+                  Excluded emails
+                </span>
+              </div>
+            )}
+          </div>
           <div className="recipient-section">
             <div className="recipient-section-heading">
               <span aria-hidden="true">1</span>
@@ -624,7 +671,7 @@ export function CampaignRecipients({ id }: { id: string }) {
                 value={manual}
                 onChange={(event) => {
                   setManual(event.target.value);
-                  setCounts(null);
+                  selectionChanged();
                 }}
                 placeholder="person@example.org"
               />
@@ -650,45 +697,14 @@ export function CampaignRecipients({ id }: { id: string }) {
               myself a test.
             </label>
           )}
-          <div className="recipient-summary">
-            <div>
-              <small>Final recipients</small>
-              <strong>
-                {counting ? "…" : (counts?.recipients.toLocaleString() ?? "—")}
-              </strong>
-            </div>
-            {counts ? (
-              <p>
-                {counts.source.toLocaleString()} source rows ·{" "}
-                {counts.duplicates.toLocaleString()} duplicates ·{" "}
-                {(
-                  counts.optedOut +
-                  counts.excluded +
-                  counts.fieldExcluded +
-                  (counts.manuallyExcluded || 0) +
-                  (counts.deliveryBlocked || 0) +
-                  (counts.categoryMissing || 0) +
-                  (counts.preferenceExcluded || 0) +
-                  counts.suppressed
-                ).toLocaleString()}{" "}
-                excluded
-                {counts.categoryMissing
-                  ? ` · ${counts.categoryMissing.toLocaleString()} outside selected category`
-                  : ""}
-                {counts.preferenceExcluded
-                  ? ` · ${counts.preferenceExcluded.toLocaleString()} excluded by category preference`
-                  : ""}
-                {review.serviceNotice && counts.marketingOptOutsIncluded
-                  ? ` · ${counts.marketingOptOutsIncluded.toLocaleString()} marketing opt-outs included`
-                  : ""}
-              </p>
-            ) : (
-              <p role="status">
-                {counting
-                  ? "Calculating eligible recipients…"
-                  : "Select an audience and email category to see the final count."}
-              </p>
-            )}
+          <div className="recipient-actions">
+            <p>
+              {counting
+                ? "Updating the recipient count…"
+                : counts?.recipients
+                  ? `${counts.recipients.toLocaleString()} eligible email addresses${!review.serviceNotice && preferenceCategoryId === null ? " before category selection" : ""}.`
+                  : "Choose an audience to enable sending."}
+            </p>
             <Button
               busy={sending}
               disabled={
@@ -696,6 +712,7 @@ export function CampaignRecipients({ id }: { id: string }) {
                 counting ||
                 !!parsed.invalid.length ||
                 !rulesValid ||
+                (!review.serviceNotice && preferenceCategoryId === null) ||
                 (!!review.sourceArchiveId && !archiveReviewed)
               }
               onClick={() => void send()}

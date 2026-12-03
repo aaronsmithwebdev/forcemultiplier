@@ -639,27 +639,19 @@ export async function saveAndPreviewCampaignAudience(
   selection: AudienceSelection,
 ) {
   const manualExclusions = uniqueEmails(selection.manualExclusions);
-  const { audienceIds, includeRunIds, excludeRunIds } = await campaignRuns(
-    selection.audienceIds,
-    selection.exclusionAudienceIds,
-  );
+  const audienceIds = [...new Set(selection.audienceIds)];
   const exclusionAudienceIds = [
     ...new Set(selection.exclusionAudienceIds),
   ].filter((id) => !audienceIds.includes(id));
-  await validateExclusionRules(selection.exclusionRules, includeRunIds);
+  const { includeRunIds, excludeRunIds } = audienceIds.length
+    ? await campaignRuns(audienceIds, exclusionAudienceIds)
+    : { includeRunIds: [], excludeRunIds: [] };
+  if (audienceIds.length)
+    await validateExclusionRules(selection.exclusionRules, includeRunIds);
   await validatePreferenceCategories([
     ...(selection.preferenceCategoryId ? [selection.preferenceCategoryId] : []),
     ...(selection.preferenceExclusionIds ?? []),
   ]);
-  const rows = await recipientRows(
-    includeRunIds,
-    excludeRunIds,
-    manualExclusions,
-    selection.exclusionRules,
-    undefined,
-    selection.preferenceCategoryId ?? null,
-    selection.preferenceExclusionIds ?? [],
-  );
   const campaign = await db.campaign.update({
     where: { id: campaignId },
     data: {
@@ -672,6 +664,16 @@ export async function saveAndPreviewCampaignAudience(
     },
     select: { serviceNotice: true },
   });
+  if (!audienceIds.length) return summary([], campaign.serviceNotice);
+  const rows = await recipientRows(
+    includeRunIds,
+    excludeRunIds,
+    manualExclusions,
+    selection.exclusionRules,
+    undefined,
+    selection.preferenceCategoryId ?? null,
+    selection.preferenceExclusionIds ?? [],
+  );
   return summary(rows, campaign.serviceNotice);
 }
 
