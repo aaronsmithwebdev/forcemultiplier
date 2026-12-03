@@ -17,6 +17,7 @@ type Field = {
   filterable?: boolean;
   picklistValues?: { label: string; value: string; active: boolean }[];
   calculated?: boolean;
+  calculatedFormula?: string | null;
 };
 type Filter = QueryFilter & {
   id: number;
@@ -211,7 +212,7 @@ export function ContactQueryBuilder({
       (field) =>
         field.filterable !== false &&
         !unsupported.has(field.type) &&
-        (!mirrorOnly || mirrorExclusionFieldAllowed(field)) &&
+        (!mirrorOnly || mirrorExclusionFieldAllowed(field, fields ?? [])) &&
         (!allowedFields || allowedFields.includes(field.name)) &&
         `${field.label} ${field.name}`
           .toLowerCase()

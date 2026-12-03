@@ -1953,10 +1953,22 @@ td strong {
 }
 .field-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   padding: 4px 8px;
   border-bottom: 1px solid #eff2e9;
   gap: 8px;
+}
+.field-row details {
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 11px;
+}
+.field-row details code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 6px 0;
 }
 .field-select {
   display: flex;

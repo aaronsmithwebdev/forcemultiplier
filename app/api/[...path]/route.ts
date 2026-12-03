@@ -1114,6 +1114,8 @@ async function handle(
           label: f.label,
           type: f.type,
           calculated: f.calculated,
+          calculatedFormula:
+            info.name === "Contact" ? f.calculatedFormula : undefined,
           relationshipName: f.relationshipName,
           referenceTo: f.referenceTo,
           filterable: f.filterable,

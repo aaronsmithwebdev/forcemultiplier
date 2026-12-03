@@ -10,6 +10,7 @@ import {
   CORE_CONTACT_FIELDS,
   mirrorExclusionFieldAllowed,
   mirrorFieldAllowed,
+  mirrorFormulaDefinitions,
 } from "./contact-mirror-fields";
 import {
   buildContactCondition,
@@ -85,6 +86,48 @@ function selectedExclusions(value: Prisma.JsonValue): QueryGroup {
     );
   }
   return rules.data;
+}
+
+function exclusionFields(group: QueryGroup): string[] {
+  return group.items.flatMap((item) =>
+    "items" in item ? exclusionFields(item) : [item.field],
+  );
+}
+
+function formulaSnapshot(
+  fields: string[],
+  exclusions: QueryGroup,
+  metadata: Awaited<ReturnType<typeof describe>>,
+) {
+  const excluded = exclusionFields(exclusions);
+  for (const name of excluded) {
+    const field = metadata.fields.find((item) => item.name === name);
+    if (!field || !mirrorExclusionFieldAllowed(field, metadata.fields))
+      throw new AppError(
+        `Contact field ${name} cannot be used for mirror exclusions.`,
+        409,
+      );
+  }
+  try {
+    return mirrorFormulaDefinitions([...fields, ...excluded], metadata.fields);
+  } catch (error) {
+    throw new AppError((error as Error).message, 409);
+  }
+}
+
+function sameFormulaDefinitions(
+  previous: Prisma.JsonValue | undefined,
+  current: Record<string, string>,
+) {
+  return (
+    previous !== null &&
+    typeof previous === "object" &&
+    !Array.isArray(previous) &&
+    Object.keys(previous).length === Object.keys(current).length &&
+    Object.entries(current).every(
+      ([name, formula]) => previous[name] === formula,
+    )
+  );
 }
 
 export function mirrorContactRow(
@@ -202,12 +245,6 @@ export async function setContactMirrorExclusions(value: unknown) {
       "The Salesforce org changed. Review the existing mirror first.",
       409,
     );
-  if (
-    current &&
-    JSON.stringify(selectedExclusions(current.exclusions)) ===
-      JSON.stringify(rules)
-  )
-    return contactMirrorState();
   const metadata = await describe("Contact", account.externalId);
   function check(group: QueryGroup) {
     for (const item of group.items) {
@@ -218,7 +255,7 @@ export async function setContactMirrorExclusions(value: unknown) {
         );
         if (
           !field ||
-          !mirrorExclusionFieldAllowed(field) ||
+          !mirrorExclusionFieldAllowed(field, metadata.fields) ||
           field.type !== item.type
         )
           throw new AppError(
@@ -228,6 +265,25 @@ export async function setContactMirrorExclusions(value: unknown) {
     }
   }
   check(rules);
+  let definitions: Record<string, string> | null = null;
+  let configurationError: string | null = null;
+  try {
+    definitions = formulaSnapshot(
+      current ? selectedFields(current.fields) : [],
+      rules,
+      metadata,
+    );
+  } catch (error) {
+    configurationError = (error as Error).message;
+  }
+  if (
+    current &&
+    JSON.stringify(selectedExclusions(current.exclusions)) ===
+      JSON.stringify(rules) &&
+    definitions !== null &&
+    sameFormulaDefinitions(current.formulaDefinitions, definitions)
+  )
+    return contactMirrorState();
   const condition = buildContactCondition(rules);
   if (condition)
     await Promise.all(
@@ -246,6 +302,8 @@ export async function setContactMirrorExclusions(value: unknown) {
         id: SYNC_ID,
         orgId: account.externalId,
         exclusions: rules as Prisma.InputJsonValue,
+        formulaDefinitions: definitions ?? Prisma.DbNull,
+        error: configurationError,
       },
     });
   } else {
@@ -253,6 +311,7 @@ export async function setContactMirrorExclusions(value: unknown) {
       where: { id: SYNC_ID, orgId: account.externalId, enabled: false },
       data: {
         exclusions: rules as Prisma.InputJsonValue,
+        formulaDefinitions: definitions ?? Prisma.DbNull,
         phase: "bootstrap",
         cursor: null,
         deletedThrough: null,
@@ -264,7 +323,7 @@ export async function setContactMirrorExclusions(value: unknown) {
         lastFullCount: null,
         lastCompletedAt: null,
         dueAt: new Date(),
-        error: null,
+        error: configurationError,
         leaseUntil: null,
       },
     });
@@ -290,7 +349,7 @@ export async function setContactMirrorFields(fields: string[]) {
   const metadata = await describe("Contact", account.externalId);
   for (const name of fields) {
     const field = metadata.fields.find((item) => item.name === name);
-    if (!field || !mirrorFieldAllowed(field))
+    if (!field || !mirrorFieldAllowed(field, metadata.fields))
       throw new AppError(
         `Contact field ${name} cannot be mirrored. Choose a supported Contact field.`,
       );
@@ -303,9 +362,22 @@ export async function setContactMirrorFields(fields: string[]) {
       "The Salesforce org changed. Review the existing mirror first.",
       409,
     );
+  let definitions: Record<string, string> | null = null;
+  let configurationError: string | null = null;
+  try {
+    definitions = formulaSnapshot(
+      fields,
+      current ? selectedExclusions(current.exclusions) : EMPTY_EXCLUSIONS,
+      metadata,
+    );
+  } catch (error) {
+    configurationError = (error as Error).message;
+  }
   if (
     current &&
-    JSON.stringify(selectedFields(current.fields)) === JSON.stringify(fields)
+    JSON.stringify(selectedFields(current.fields)) === JSON.stringify(fields) &&
+    definitions !== null &&
+    sameFormulaDefinitions(current.formulaDefinitions, definitions)
   )
     return contactMirrorState();
   if (!current) {
@@ -314,6 +386,8 @@ export async function setContactMirrorFields(fields: string[]) {
         id: SYNC_ID,
         orgId: account.externalId,
         fields,
+        formulaDefinitions: definitions ?? Prisma.DbNull,
+        error: configurationError,
       },
     });
   } else {
@@ -323,6 +397,7 @@ export async function setContactMirrorFields(fields: string[]) {
           where: { id: SYNC_ID, orgId: account.externalId, enabled: false },
           data: {
             fields,
+            formulaDefinitions: definitions ?? Prisma.DbNull,
             phase: "bootstrap",
             cursor: null,
             deletedThrough: null,
@@ -334,7 +409,7 @@ export async function setContactMirrorFields(fields: string[]) {
             lastFullCount: null,
             lastCompletedAt: null,
             dueAt: new Date(),
-            error: null,
+            error: configurationError,
             leaseUntil: null,
           },
         });
@@ -381,6 +456,16 @@ export async function setContactMirrorEnabled(
       "The Salesforce org changed. Review the existing mirror before starting a different org.",
       409,
     );
+  const metadata = await describe("Contact", account.externalId);
+  const definitions = formulaSnapshot(
+    current ? selectedFields(current.fields) : [],
+    current ? selectedExclusions(current.exclusions) : EMPTY_EXCLUSIONS,
+    metadata,
+  );
+  const changed = !sameFormulaDefinitions(
+    current?.formulaDefinitions,
+    definitions,
+  );
   await db.contactMirrorSync.upsert({
     where: { id: SYNC_ID },
     create: {
@@ -388,10 +473,26 @@ export async function setContactMirrorEnabled(
       enabled: true,
       orgId: account.externalId,
       enabledBy: userId,
+      formulaDefinitions: definitions,
     },
     update: {
       enabled: true,
       enabledBy: userId,
+      formulaDefinitions: definitions,
+      ...(changed
+        ? {
+            phase: "bootstrap",
+            cursor: null,
+            deletedThrough: null,
+            scanUntil: null,
+            queryCursor: null,
+            scanId: null,
+            processed: 0,
+            total: 0,
+            lastFullCount: null,
+            lastCompletedAt: null,
+          }
+        : {}),
       error: null,
       leaseUntil: null,
       dueAt: new Date(),
@@ -906,6 +1007,62 @@ export async function runContactMirrorStep() {
         },
       });
       return { paused: true };
+    }
+    const previous = sync.formulaDefinitions;
+    if (
+      previous == null ||
+      (typeof previous === "object" && Object.keys(previous).length > 0)
+    ) {
+      const metadata = await describe("Contact", sync.orgId!);
+      let definitions: Record<string, string>;
+      try {
+        definitions = formulaSnapshot(
+          selectedFields(sync.fields),
+          selectedExclusions(sync.exclusions),
+          metadata,
+        );
+      } catch (error) {
+        await db.contactMirrorSync.updateMany({
+          where: { id: SYNC_ID, leaseUntil: lease },
+          data: {
+            enabled: false,
+            leaseUntil: null,
+            error: `The Contact mirror paused: ${publicError(error).error}`,
+          },
+        });
+        return { paused: true };
+      }
+      if (!sameFormulaDefinitions(previous, definitions)) {
+        const restart =
+          sync.phase !== "bootstrap" ||
+          sync.processed > 0 ||
+          Boolean(sync.scanId || sync.queryCursor || sync.scanUntil);
+        sync = await db.contactMirrorSync.update({
+          where: {
+            id: SYNC_ID,
+            enabled: true,
+            orgId: sync.orgId,
+            leaseUntil: lease,
+          },
+          data: {
+            formulaDefinitions: definitions,
+            ...(restart
+              ? {
+                  phase: "bootstrap",
+                  cursor: null,
+                  deletedThrough: null,
+                  scanUntil: null,
+                  queryCursor: null,
+                  scanId: null,
+                  processed: 0,
+                  total: 0,
+                  lastFullCount: null,
+                  lastCompletedAt: null,
+                }
+              : {}),
+          },
+        });
+      }
     }
     if (sync.phase === "idle") {
       if (

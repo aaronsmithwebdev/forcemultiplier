@@ -13,6 +13,7 @@ export type MetadataField = {
   label: string;
   type: string;
   calculated?: boolean;
+  calculatedFormula?: string | null;
   relationshipName?: string | null;
   referenceTo?: string[];
   filterable?: boolean;

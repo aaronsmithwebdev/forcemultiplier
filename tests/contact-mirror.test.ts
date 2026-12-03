@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { Prisma } from "@prisma/client";
 import { db } from "../lib/db";
 import { encrypt } from "../lib/security";
 import {
   mirrorFieldAllowed,
   mirrorFieldReason,
+  mirrorFormulaDefinitions,
 } from "../lib/contact-mirror-fields";
 import {
   contactMirrorState,
   mirrorContactRow,
   runContactMirrorStep,
+  setContactMirrorEnabled,
   setContactMirrorExclusions,
   setContactMirrorFields,
 } from "../lib/contact-mirror";
@@ -47,6 +50,7 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
     enabled: true,
     orgId: "org-1",
     fields: ["Region__c"],
+    formulaDefinitions: {},
     exclusions: { conjunction: "AND", items: [] },
     phase: "bootstrap",
     cursor: null,
@@ -335,23 +339,73 @@ test("Contact mirror refuses malformed identity and opt-out values", () => {
   );
 });
 
-test("Contact field catalog explains unavailable fields without making them selectable", () => {
-  const formula = {
-    name: "Other_Formula__c",
-    type: "string",
-    calculated: true,
-  };
-  assert.match(mirrorFieldReason(formula)!, /Calculated field/);
-  assert.equal(mirrorFieldAllowed(formula), false);
-  for (const name of [
-    "Donor_Type__c",
-    "mito_Registry__c",
-    "All_Mito_Connections__c",
-  ])
-    assert.equal(
-      mirrorFieldAllowed({ name, type: "string", calculated: true }),
-      true,
-    );
+test("Contact formulas require only stored local dependencies and deterministic functions", () => {
+  const fields = [
+    { name: "Count__c", type: "double", calculated: false },
+    { name: "Birthdate", type: "date", calculated: false },
+    {
+      name: "mito_Registry__c",
+      type: "boolean",
+      calculated: true,
+      calculatedFormula: "IF(Count__c > 0, TRUE, FALSE)",
+    },
+    {
+      name: "Nested__c",
+      type: "string",
+      calculated: true,
+      calculatedFormula: 'IF(mito_Registry__c, "Registry", "")',
+    },
+    {
+      name: "Age__c",
+      type: "double",
+      calculated: true,
+      calculatedFormula: "YEAR(TODAY()) - YEAR(Birthdate)",
+    },
+    {
+      name: "Age_Label__c",
+      type: "string",
+      calculated: true,
+      calculatedFormula: 'IF(Age__c < 18, "Child", "Adult")',
+    },
+    {
+      name: "Account_Name__c",
+      type: "string",
+      calculated: true,
+      calculatedFormula: "Account.Name",
+    },
+    {
+      name: "Context__c",
+      type: "string",
+      calculated: true,
+      calculatedFormula: "$User.Name",
+    },
+    {
+      name: "Unknown__c",
+      type: "string",
+      calculated: true,
+      calculatedFormula: "Some_Other_Field__c",
+    },
+  ];
+  const field = (name: string) => fields.find((item) => item.name === name)!;
+  assert.equal(mirrorFieldAllowed(field("mito_Registry__c"), fields), true);
+  assert.equal(mirrorFieldAllowed(field("Nested__c"), fields), true);
+  assert.match(mirrorFieldReason(field("Age_Label__c"), fields)!, /TODAY/);
+  assert.match(
+    mirrorFieldReason(field("Account_Name__c"), fields)!,
+    /related record/,
+  );
+  assert.match(
+    mirrorFieldReason(field("Context__c"), fields)!,
+    /syntax needs review/,
+  );
+  assert.match(
+    mirrorFieldReason(field("Unknown__c"), fields)!,
+    /Some_Other_Field__c/,
+  );
+  assert.deepEqual(mirrorFormulaDefinitions(["Nested__c"], fields), {
+    Nested__c: field("Nested__c").calculatedFormula,
+    mito_Registry__c: field("mito_Registry__c").calculatedFormula,
+  });
   assert.equal(
     mirrorFieldReason({ name: "Email", type: "email" }),
     "Always included",
@@ -366,6 +420,99 @@ test("Contact field catalog explains unavailable fields without making them sele
   );
 });
 
+test("formula edits restart mirror coverage and unsafe edits pause it", async (t) => {
+  const oldKey = process.env.APP_ENCRYPTION_KEY;
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+  t.after(() => {
+    process.env.APP_ENCRYPTION_KEY = oldKey;
+  });
+  const now = Date.now();
+  const sync: any = {
+    id: "salesforce",
+    enabled: true,
+    orgId: "org-1",
+    fields: ["Formula__c"],
+    formulaDefinitions: { Formula__c: "Old__c" },
+    exclusions: { conjunction: "AND", items: [] },
+    phase: "idle",
+    cursor: new Date(now - 5 * 60_000),
+    deletedThrough: new Date(now - 5 * 60_000),
+    scanUntil: null,
+    queryCursor: null,
+    scanId: null,
+    processed: 0,
+    total: 0,
+    leaseUntil: null,
+    dueAt: new Date(0),
+    error: null,
+  };
+  let formula = "IF(Stored__c, TRUE, FALSE)";
+  const queries: string[] = [];
+  mock(t, db.connection, "findUnique", async () => ({
+    provider: "salesforce",
+    externalId: "org-1",
+    version: 1,
+    instanceUrl: "https://org.my.salesforce.com",
+    tokens: encrypt(
+      JSON.stringify({ accessToken: "test", refreshToken: "test" }),
+    ),
+    expiresAt: new Date(now + 3600_000),
+  }));
+  mock(t, db.contactMirrorSync, "findUniqueOrThrow", async () => ({ ...sync }));
+  mock(t, db.contactMirrorSync, "update", async ({ data }: any) => {
+    Object.assign(sync, data);
+    return { ...sync };
+  });
+  mock(t, db.contactMirrorSync, "updateMany", async ({ data }: any) => {
+    Object.assign(sync, data);
+    return { count: 1 };
+  });
+  mock(t, db, "$queryRaw", async () => []);
+  mock(t, db, "$executeRaw", async () => 1);
+  mock(t, db, "$transaction", async (fn: any) => fn(db));
+  mock(t, globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/sobjects/Contact/describe"))
+      return Response.json({
+        name: "Contact",
+        fields: [
+          { name: "Stored__c", type: "boolean", calculated: false },
+          {
+            name: "Formula__c",
+            type: "boolean",
+            calculated: true,
+            calculatedFormula: formula,
+          },
+        ],
+      });
+    const query = new URL(url).searchParams.get("q")!;
+    queries.push(query);
+    return Response.json({
+      done: true,
+      totalSize: 1,
+      records: [
+        {
+          Id: "003000000000000001",
+          HasOptedOutOfEmail: false,
+          SystemModstamp: new Date(now - 6 * 60_000).toISOString(),
+          Formula__c: true,
+        },
+      ],
+    });
+  });
+  await runContactMirrorStep();
+  assert.equal(sync.formulaDefinitions.Formula__c, formula);
+  assert.equal(sync.lastFullCount, 1);
+  assert.equal(sync.phase, "changes");
+  assert.doesNotMatch(queries[0], /SystemModstamp >=/);
+  formula = "IF(TODAY() > DATE(2026, 1, 1), TRUE, FALSE)";
+  sync.phase = "idle";
+  sync.dueAt = new Date(0);
+  assert.deepEqual(await runContactMirrorStep(), { paused: true });
+  assert.equal(sync.enabled, false);
+  assert.match(sync.error, /TODAY/);
+  assert.equal(queries.length, 1);
+});
+
 test("Contact mirror field changes require a paused, same-org mirror and clear old values", async (t) => {
   const oldKey = process.env.APP_ENCRYPTION_KEY;
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
@@ -377,6 +524,7 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
     enabled: false,
     orgId: "org-1",
     fields: ["Old__c"],
+    formulaDefinitions: {},
     exclusions: { conjunction: "AND", items: [] },
     phase: "idle",
     cursor: new Date(),
@@ -386,6 +534,7 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
   };
   let cleared = 0;
   let connectedOrg = "org-1";
+  let donorFormula = 'IF(Region__c = "South", "Major", "")';
   mock(t, db.connection, "findUnique", async () => ({
     provider: "salesforce",
     externalId: connectedOrg,
@@ -400,7 +549,13 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
   mock(t, db.contactMirrorSync, "updateMany", async ({ where, data }: any) => {
     if (where.enabled === false && sync.enabled) return { count: 0 };
     Object.assign(sync, data);
+    if (data.formulaDefinitions === Prisma.DbNull)
+      sync.formulaDefinitions = null;
     return { count: 1 };
+  });
+  mock(t, db.contactMirrorSync, "upsert", async ({ update }: any) => {
+    Object.assign(sync, update);
+    return { ...sync };
   });
   mock(t, db, "$queryRaw", async () => []);
   mock(t, db, "$transaction", async (fn: any) => fn(db));
@@ -427,8 +582,18 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
         name: "Contact",
         fields: [
           { name: "Region__c", type: "string", calculated: false },
-          { name: "Formula__c", type: "string", calculated: true },
-          { name: "Donor_Type__c", type: "string", calculated: true },
+          {
+            name: "Formula__c",
+            type: "string",
+            calculated: true,
+            calculatedFormula: "TODAY()",
+          },
+          {
+            name: "Donor_Type__c",
+            type: "string",
+            calculated: true,
+            calculatedFormula: donorFormula,
+          },
           { name: "Sensitive__c", type: "encryptedstring", calculated: false },
           {
             name: "Opt_out_ALL_Comms__c",
@@ -446,6 +611,7 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
             name: "Contact_Type_Age__c",
             type: "string",
             calculated: true,
+            calculatedFormula: "IF(Age__c < 18, 'CHILD', 'ADULT')",
             filterable: true,
           },
         ],
@@ -484,6 +650,9 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
   sync.enabled = false;
   const state = await setContactMirrorFields(["Region__c", "Donor_Type__c"]);
   assert.deepEqual(state.fields, ["Region__c", "Donor_Type__c"]);
+  assert.deepEqual(sync.formulaDefinitions, {
+    Donor_Type__c: 'IF(Region__c = "South", "Major", "")',
+  });
   assert.equal(sync.phase, "bootstrap");
   assert.equal(sync.cursor, null);
   assert.equal(sync.lastFullCount, null);
@@ -536,4 +705,26 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
   connectedOrg = "different-org";
   await assert.rejects(setContactMirrorFields([]), /Salesforce org changed/);
   assert.deepEqual(sync.fields, ["Region__c", "Donor_Type__c"]);
+  connectedOrg = "org-1";
+  donorFormula = "TODAY()";
+  sync.exclusions = {
+    conjunction: "AND",
+    items: [
+      {
+        field: "Donor_Type__c",
+        type: "string",
+        operator: "eq",
+        value: "Major",
+        conjunction: "AND",
+      },
+    ],
+  };
+  await setContactMirrorFields([]);
+  assert.equal(sync.formulaDefinitions, null);
+  assert.match(sync.error, /Donor_Type__c/);
+  await assert.rejects(setContactMirrorEnabled(true, "user"), /Donor_Type__c/);
+  await setContactMirrorExclusions({ conjunction: "AND", items: [] });
+  assert.deepEqual(sync.formulaDefinitions, {});
+  await setContactMirrorEnabled(true, "user");
+  assert.equal(sync.enabled, true);
 });

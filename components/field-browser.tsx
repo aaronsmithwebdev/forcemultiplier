@@ -91,7 +91,9 @@ export function FieldBrowser({
           {matchingFields.map((f: any) => {
             const path = current.prefix + f.name;
             const checked = selected.includes(path);
-            const reason = contactOnly ? mirrorFieldReason(f) : null;
+            const reason = contactOnly
+              ? mirrorFieldReason(f, data.fields)
+              : null;
             return (
               <div className="field-row" key={f.name}>
                 <button
@@ -123,6 +125,12 @@ export function FieldBrowser({
                     )}
                   </span>
                 </button>
+                {contactOnly && f.calculated && f.calculatedFormula && (
+                  <details>
+                    <summary>View Salesforce formula</summary>
+                    <code>{f.calculatedFormula}</code>
+                  </details>
+                )}
                 {!contactOnly && f.relationshipName && (
                   <button
                     type="button"
