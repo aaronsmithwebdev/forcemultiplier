@@ -64,7 +64,6 @@ type MirrorStatus = {
   lastCompletedAt?: string | null;
   error?: string | null;
   schedulerReady: boolean;
-  nextCheckAt?: string | null;
 };
 export function Connections() {
   const [rows, setRows] = useState<Connection[] | null>(null),
@@ -264,8 +263,8 @@ function ContactMirrorCard({
     backfill: "Importing new field values",
     changes: "Updating Contacts",
     excluded: "Applying exclusions",
-    deletions: "Checking deleted Contacts",
-    waiting_deletions: "Waiting for Salesforce deletion updates",
+    deletions: "Automatic sync is on",
+    waiting_deletions: "Automatic sync is on",
     idle: "Waiting for next update",
   };
   return (
@@ -303,9 +302,7 @@ function ContactMirrorCard({
                         ? "Sync paused"
                         : "Ready to start"}
               </strong>
-              {scanning && status.nextCheckAt ? (
-                <span>Next automatic check: {date(status.nextCheckAt)}</span>
-              ) : scanning && status.backfill ? (
+              {scanning && status.backfill ? (
                 <span>
                   {(status.processed || 0).toLocaleString()} Contacts checked
                 </span>
@@ -328,9 +325,7 @@ function ContactMirrorCard({
                 </>
               ) : status.lastCompletedAt ? (
                 <span>Last completed {date(status.lastCompletedAt)}</span>
-              ) : status.enabled ? (
-                <span>Preparing this step</span>
-              ) : !salesforceConnected ? (
+              ) : status.enabled ? null : !salesforceConnected ? (
                 <span>Use the Salesforce card below to connect.</span>
               ) : (
                 <span>Start the mirror to copy Contacts from Salesforce.</span>
