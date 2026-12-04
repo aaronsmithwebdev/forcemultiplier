@@ -62,6 +62,7 @@ type MirrorStatus = {
   processed?: number;
   total?: number;
   lastCompletedAt?: string | null;
+  lastFullCount?: number | null;
   error?: string | null;
   schedulerReady: boolean;
 };
@@ -254,6 +255,11 @@ function ContactMirrorCard({
     status &&
     (JSON.stringify(fields) !== JSON.stringify(status.fields) ||
       JSON.stringify(exclusions) !== JSON.stringify(status.exclusions));
+  const started =
+    status &&
+    (status.lastFullCount != null ||
+      status.lastCompletedAt ||
+      status.processed);
   const scanning = status && status.enabled && status.phase !== "idle";
   const progress = status?.total
     ? Math.min(100, Math.round(((status.processed || 0) / status.total) * 100))
@@ -278,11 +284,7 @@ function ContactMirrorCard({
           </div>
         </div>
         <Badge tone={status?.enabled ? "green" : ""}>
-          {status?.enabled
-            ? "On"
-            : status?.lastCompletedAt || status?.processed
-              ? "Paused"
-              : "Off"}
+          {status?.enabled ? "On" : started ? "Paused" : "Off"}
         </Badge>
       </div>
       <Notice message={error || status?.error || ""} />
@@ -298,7 +300,7 @@ function ContactMirrorCard({
                     ? "Save settings to continue"
                     : !salesforceConnected
                       ? "Connect Salesforce to start"
-                      : status.lastCompletedAt
+                      : started
                         ? "Sync paused"
                         : "Ready to start"}
               </strong>
@@ -328,7 +330,11 @@ function ContactMirrorCard({
               ) : status.enabled ? null : !salesforceConnected ? (
                 <span>Use the Salesforce card below to connect.</span>
               ) : (
-                <span>Start the mirror to copy Contacts from Salesforce.</span>
+                <span>
+                  {started
+                    ? "Resume sync after editing fields."
+                    : "Start the mirror to copy Contacts from Salesforce."}
+                </span>
               )}
             </div>
             <div className="mirror-actions">
@@ -349,7 +355,7 @@ function ContactMirrorCard({
                   ? "Pause sync"
                   : status.backfill
                     ? "Pull fields from Salesforce"
-                    : status.lastCompletedAt || status.processed
+                    : started
                       ? "Resume sync"
                       : "Start sync"}
               </Button>

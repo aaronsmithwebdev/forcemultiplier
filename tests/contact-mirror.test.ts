@@ -823,6 +823,11 @@ test("new fields preserve the completed scan and support Workbench or paginated 
         : { done: true, records: [] },
     );
   });
+  Object.assign(sync, {
+    phase: "waiting_deletions",
+    lastCompletedAt: null,
+    scanUntil: stamp,
+  });
   await setContactMirrorFields(["Flag__c"]);
   assert.equal(sync.phase, "backfill");
   assert.equal(sync.cursor, stamp);
@@ -840,14 +845,14 @@ test("new fields preserve the completed scan and support Workbench or paginated 
   assert.deepEqual(await importMirrorFields(job.id), { missing: 1 });
   assert.equal(sync.phase, "backfill");
   await importMirrorFields(job.id, undefined, 1);
-  assert.equal(sync.phase, "idle");
+  assert.equal(sync.phase, "deletions");
   assert.equal(sync.cursor, stamp);
   Object.assign(sync, { phase: "backfill", backfill: job });
   sync.enabled = true;
   await runContactMirrorStep();
   assert.equal(sync.phase, "backfill");
   await runContactMirrorStep();
-  assert.equal(sync.phase, "idle");
+  assert.equal(sync.phase, "deletions");
   assert.equal(sync.cursor, stamp);
   assert.equal(sync.deletedThrough, stamp);
   assert.equal(patches[1][0].patch.Flag__c, false);

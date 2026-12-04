@@ -400,9 +400,15 @@ export async function setContactMirrorFields(fields: string[]) {
       "Finish the pending field import before changing fields.",
       409,
     );
+  // Deletions can lag after all Contact pages have already been committed.
+  const readyForFields =
+    current?.phase === "idle" ||
+    current?.phase === "deletions" ||
+    current?.phase === "waiting_deletions";
   if (
-    current?.lastCompletedAt &&
-    current.phase !== "idle" &&
+    current &&
+    current.lastFullCount != null &&
+    !readyForFields &&
     selectedFields(current.fields).every((name) => fields.includes(name))
   ) {
     throw new AppError(
@@ -411,8 +417,8 @@ export async function setContactMirrorFields(fields: string[]) {
     );
   }
   if (
-    current?.phase === "idle" &&
-    current.lastCompletedAt &&
+    readyForFields &&
+    current?.lastFullCount != null &&
     current.cursor &&
     definitions
   ) {
@@ -438,7 +444,7 @@ export async function setContactMirrorFields(fields: string[]) {
           id: SYNC_ID,
           orgId: account.externalId,
           enabled: false,
-          phase: "idle",
+          phase: current.phase,
           updatedAt: current.updatedAt,
         },
         data: {
@@ -1227,7 +1233,7 @@ export async function importMirrorFields(
         await tx.contactMirrorSync.update({
           where: { id: SYNC_ID },
           data: {
-            phase: "idle",
+            phase: sync.scanUntil ? "deletions" : "idle",
             backfill: Prisma.DbNull,
             queryCursor: null,
             processed: 0,
@@ -1295,7 +1301,7 @@ async function backfillPage(sync: ContactMirrorSync, lease: Date) {
           leaseUntil: lease,
         },
         data: {
-          phase: done ? "idle" : "backfill",
+          phase: done ? (sync.scanUntil ? "deletions" : "idle") : "backfill",
           backfill: done ? Prisma.DbNull : job,
           queryCursor: done ? null : last,
           processed: done ? 0 : sync.processed + rows.length,
