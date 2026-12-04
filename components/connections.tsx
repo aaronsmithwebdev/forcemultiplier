@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { api, Badge, Button, Copy, Heading, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
+import { MirrorFieldImport } from "./mirror-field-import";
+import type { FieldBackfill } from "@/lib/mirror-field-input";
 import { FieldBrowser } from "./field-browser";
 import { ContactQueryBuilder } from "./query-builder";
 import type { QueryGroup } from "@/lib/query-builder";
@@ -55,6 +57,8 @@ type MirrorStatus = {
   fields: string[];
   exclusions: QueryGroup;
   phase: string;
+  backfill?: FieldBackfill | null;
+  fieldQuery?: string;
   processed?: number;
   total?: number;
   lastCompletedAt?: string | null;
@@ -219,6 +223,7 @@ function ContactMirrorCard({
   const [exclusionsValid, setExclusionsValid] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [receipt, setReceipt] = useState("");
   async function load() {
     const next = await api("contact-mirror");
     setError("");
@@ -233,6 +238,7 @@ function ContactMirrorCard({
     setBusy(true);
     setError("");
     try {
+      setReceipt("");
       const next = await api(path, method, data);
       setStatus(next);
       if (path.endsWith("/fields")) setFields(next.fields);
@@ -253,6 +259,7 @@ function ContactMirrorCard({
     : 0;
   const phaseLabel: Record<string, string> = {
     bootstrap: "Importing Contacts",
+    backfill: "Importing new field values",
     changes: "Updating Contacts",
     excluded: "Applying exclusions",
     deletions: "Checking deleted Contacts",
@@ -277,6 +284,7 @@ function ContactMirrorCard({
         </Badge>
       </div>
       <Notice message={error || status?.error || ""} />
+      <Notice message={receipt} success />
       {status ? (
         <>
           <div className="mirror-main">
@@ -292,7 +300,11 @@ function ContactMirrorCard({
                         ? "Sync paused"
                         : "Ready to start"}
               </strong>
-              {scanning && status.total ? (
+              {scanning && status.backfill ? (
+                <span>
+                  {(status.processed || 0).toLocaleString()} Contacts checked
+                </span>
+              ) : scanning && status.total ? (
                 <>
                   <span>
                     {(status.processed || 0).toLocaleString()} of{" "}
@@ -335,9 +347,11 @@ function ContactMirrorCard({
               >
                 {status.enabled
                   ? "Pause sync"
-                  : status.lastCompletedAt || status.processed
-                    ? "Resume sync"
-                    : "Start sync"}
+                  : status.backfill
+                    ? "Pull fields from Salesforce"
+                    : status.lastCompletedAt || status.processed
+                      ? "Resume sync"
+                      : "Start sync"}
               </Button>
               <Button
                 variant="ghost"
@@ -354,6 +368,19 @@ function ContactMirrorCard({
               enable scheduling.
             </p>
           )}
+          {!status.enabled && status.backfill && status.fieldQuery && (
+            <MirrorFieldImport
+              key={status.backfill.id}
+              job={status.backfill}
+              query={status.fieldQuery}
+              finish={async (message) => {
+                await load();
+                setReceipt(message);
+              }}
+              busy={busy}
+              setBusy={setBusy}
+            />
+          )}
           <details className="mirror-settings">
             <summary>
               Fields and exclusions
@@ -366,10 +393,12 @@ function ContactMirrorCard({
               </span>
             </summary>
             <div className="mirror-settings-body">
-              {status.enabled ? (
+              {status.enabled || status.backfill ? (
                 <>
                   <p className="mirror-hint">
-                    Pause sync to change these settings.
+                    {status.backfill
+                      ? "Finish the field import to change settings."
+                      : "Pause sync to change these settings."}
                   </p>
                   {status.fields.length ? (
                     <ul className="mirror-field-list">
@@ -425,7 +454,9 @@ function ContactMirrorCard({
                     Save exclusions
                   </Button>
                   <p className="mirror-hint">
-                    Changing settings starts a full scan.
+                    After a completed sync, adding fields lets you pull their
+                    values or upload a Workbench CSV. Removing fields or
+                    changing exclusions starts a full scan.
                   </p>
                 </>
               )}

@@ -1,3 +1,4 @@
+import { mirrorCsvBatches } from "../lib/mirror-field-input";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { Prisma } from "@prisma/client";
@@ -10,6 +11,7 @@ import {
 } from "../lib/contact-mirror-fields";
 import {
   contactMirrorState,
+  importMirrorFields,
   mirrorContactRow,
   runContactMirrorStep,
   setContactMirrorEnabled,
@@ -746,4 +748,112 @@ test("Contact mirror field changes require a paused, same-org mirror and clear o
   assert.deepEqual(sync.formulaDefinitions, {});
   await setContactMirrorEnabled(true, "user");
   assert.equal(sync.enabled, true);
+});
+
+test("new fields preserve the completed scan and support Workbench or paginated Salesforce reads", async (t) => {
+  const old = process.env.APP_ENCRYPTION_KEY;
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+  t.after(() => {
+    process.env.APP_ENCRYPTION_KEY = old;
+  });
+  const stamp = new Date();
+  const sync: any = {
+    id: "salesforce",
+    orgId: "org",
+    phase: "idle",
+    enabled: false,
+    fields: [],
+    formulaDefinitions: {},
+    exclusions: { conjunction: "AND", items: [] },
+    cursor: stamp,
+    deletedThrough: stamp,
+    lastCompletedAt: stamp,
+    lastFullCount: 2,
+  };
+  mock(t, db.connection, "findUnique", async () => ({
+    externalId: "org",
+    instanceUrl: "https://org.my.salesforce.com",
+    tokens: encrypt(JSON.stringify({ accessToken: "x", refreshToken: "y" })),
+    expiresAt: new Date(Date.now() + 3600000),
+  }));
+  mock(t, db.contactMirrorSync, "findUnique", async () => ({ ...sync }));
+  mock(t, db.contactMirrorSync, "findUniqueOrThrow", async () => ({ ...sync }));
+  mock(t, db.contactMirrorSync, "updateMany", async ({ data }: any) => {
+    Object.assign(sync, data);
+    return { count: 1 };
+  });
+  mock(t, db.contactMirrorSync, "update", async ({ data }: any) =>
+    Object.assign(sync, data),
+  );
+  mock(t, db, "$transaction", async (fn: any) => fn(db));
+  const patches: any[] = [];
+  mock(t, db, "$queryRaw", async (sql: any, ...values: any[]) => {
+    if (sql.join("").includes(" AS missing")) return [{ missing: 1 }];
+    assert.match(sql.join(""), /c\."extraFields" \|\| r\.patch/);
+    patches.push(JSON.parse(values[0]));
+    return [{ matched: 1, oversized: false }];
+  });
+  let reads = 0;
+  mock(t, globalThis, "fetch", async (url: string) => {
+    if (url.endsWith("/describe"))
+      return Response.json({ fields: [{ name: "Flag__c", type: "boolean" }] });
+    const q = new URL(url).searchParams.get("q")!;
+    assert.match(q, /^SELECT Id, Flag__c FROM Contact/);
+    reads++;
+    if (reads === 2) assert.match(q, /Id > '003000000000000AAA'/);
+    return Response.json(
+      reads === 1
+        ? {
+            done: false,
+            records: [{ Id: "003000000000000AAA", Flag__c: false }],
+          }
+        : { done: true, records: [] },
+    );
+  });
+  await setContactMirrorFields(["Flag__c"]);
+  assert.equal(sync.phase, "backfill");
+  assert.equal(sync.cursor, stamp);
+  assert.equal(patches.length, 0);
+  await assert.rejects(
+    importMirrorFields("wrong", [["003000000000000", "true"]]),
+    /refresh/,
+  );
+  await importMirrorFields(sync.backfill.id, [["003000000000000", "true"]]);
+  assert.deepEqual(patches[0], [
+    { id: "003000000000000AAA", patch: { Flag__c: true } },
+  ]);
+  assert.equal(reads, 0);
+  const job = sync.backfill;
+  assert.deepEqual(await importMirrorFields(job.id), { missing: 1 });
+  assert.equal(sync.phase, "backfill");
+  await importMirrorFields(job.id, undefined, 1);
+  assert.equal(sync.phase, "idle");
+  assert.equal(sync.cursor, stamp);
+  Object.assign(sync, { phase: "backfill", backfill: job });
+  sync.enabled = true;
+  await runContactMirrorStep();
+  assert.equal(sync.phase, "backfill");
+  await runContactMirrorStep();
+  assert.equal(sync.phase, "idle");
+  assert.equal(sync.cursor, stamp);
+  assert.equal(sync.deletedThrough, stamp);
+  assert.equal(patches[1][0].patch.Flag__c, false);
+});
+
+test("Workbench CSV handles reordered columns, quoting, blanks, and equivalent Contact IDs", () => {
+  const types = { Name__c: "string", Value__c: "currency" };
+  const input =
+    '\uFEFFValue__c,Id,Name__c\r\n,003000000000000,"North, ""East"""';
+  assert.deepEqual(
+    [...mirrorCsvBatches(input, types)],
+    [[["003000000000000AAA", 'North, "East"', ""]]],
+  );
+  assert.throws(
+    () => [...mirrorCsvBatches(input + "\n2,003000000000000AAA,x", types)],
+    /Duplicate/,
+  );
+  assert.throws(
+    () => [...mirrorCsvBatches(input + "\nbad,003000000000001,y", types)],
+    /Invalid number/,
+  );
 });

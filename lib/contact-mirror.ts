@@ -1,3 +1,8 @@
+import {
+  contactId,
+  csvFieldValue,
+  type FieldBackfill,
+} from "./mirror-field-input";
 import { lockPeople, saveSalesforcePeople } from "./people";
 import { randomUUID } from "node:crypto";
 import { Prisma, type ContactMirrorSync } from "@prisma/client";
@@ -198,6 +203,14 @@ export async function contactMirrorState() {
         enabled: row.enabled,
         orgId: row.orgId,
         phase: row.phase,
+        backfill: row.phase === "backfill" ? row.backfill : null,
+        fieldQuery:
+          row.phase === "backfill"
+            ? fieldQuery(
+                row.backfill as FieldBackfill,
+                selectedExclusions(row.exclusions),
+              )
+            : null,
         fields: selectedFields(row.fields),
         exclusions: selectedExclusions(row.exclusions),
         processed: row.processed,
@@ -313,6 +326,7 @@ export async function setContactMirrorExclusions(value: unknown) {
         exclusions: rules as Prisma.InputJsonValue,
         formulaDefinitions: definitions ?? Prisma.DbNull,
         phase: "bootstrap",
+        backfill: Prisma.DbNull,
         cursor: null,
         deletedThrough: null,
         scanUntil: null,
@@ -380,6 +394,72 @@ export async function setContactMirrorFields(fields: string[]) {
     sameFormulaDefinitions(current.formulaDefinitions, definitions)
   )
     return contactMirrorState();
+  if (current?.phase === "backfill")
+    throw new AppError(
+      "Finish the pending field import before changing fields.",
+      409,
+    );
+  if (
+    current?.lastCompletedAt &&
+    current.phase !== "idle" &&
+    selectedFields(current.fields).every((name) => fields.includes(name))
+  ) {
+    throw new AppError(
+      "Resume the mirror and finish the current sync cycle before adding fields.",
+      409,
+    );
+  }
+  if (
+    current?.phase === "idle" &&
+    current.lastCompletedAt &&
+    current.cursor &&
+    definitions
+  ) {
+    const previous = selectedFields(current.fields);
+    const added = fields.filter((f) => !previous.includes(f));
+    if (
+      added.length &&
+      previous.every((f) => fields.includes(f)) &&
+      sameFormulaDefinitions(
+        current.formulaDefinitions,
+        formulaSnapshot(
+          previous,
+          selectedExclusions(current.exclusions),
+          metadata,
+        ),
+      )
+    ) {
+      const types = Object.fromEntries(
+        added.map((f) => [f, metadata.fields.find((m) => m.name === f)!.type]),
+      );
+      const updated = await db.contactMirrorSync.updateMany({
+        where: {
+          id: SYNC_ID,
+          orgId: account.externalId,
+          enabled: false,
+          phase: "idle",
+          updatedAt: current.updatedAt,
+        },
+        data: {
+          fields,
+          formulaDefinitions: definitions,
+          phase: "backfill",
+          backfill: { id: randomUUID(), types },
+          queryCursor: null,
+          processed: 0,
+          total: current.lastFullCount ?? 0,
+          error: null,
+          dueAt: new Date(),
+        },
+      });
+      if (!updated.count)
+        throw new AppError(
+          "Pause the mirror and refresh before adding fields.",
+          409,
+        );
+      return contactMirrorState();
+    }
+  }
   if (!current) {
     await db.contactMirrorSync.create({
       data: {
@@ -399,6 +479,7 @@ export async function setContactMirrorFields(fields: string[]) {
             fields,
             formulaDefinitions: definitions ?? Prisma.DbNull,
             phase: "bootstrap",
+            backfill: Prisma.DbNull,
             cursor: null,
             deletedThrough: null,
             scanUntil: null,
@@ -482,6 +563,7 @@ export async function setContactMirrorEnabled(
       ...(changed
         ? {
             phase: "bootstrap",
+            backfill: Prisma.DbNull,
             cursor: null,
             deletedThrough: null,
             scanUntil: null,
@@ -522,6 +604,7 @@ export async function rebuildContactMirror() {
     },
     data: {
       phase: "bootstrap",
+      backfill: Prisma.DbNull,
       cursor: null,
       deletedThrough: null,
       scanUntil: null,
@@ -984,6 +1067,200 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
   };
 }
 
+function fieldQuery(
+  job: FieldBackfill,
+  exclusions: QueryGroup,
+  after?: string | null,
+) {
+  if (after && !sfId(after))
+    throw new AppError("Invalid field scan checkpoint.", 409);
+  const excluded = buildContactCondition(exclusions);
+  const conditions = [
+    excluded && `NOT (${excluded})`,
+    after && `Id > '${after}'`,
+  ].filter(Boolean);
+  return `SELECT Id, ${Object.keys(job.types).join(", ")} FROM Contact${conditions.length ? " WHERE " + conditions.join(" AND ") : ""} ORDER BY Id`;
+}
+
+async function mergeFieldValues(
+  tx: Prisma.TransactionClient,
+  orgId: string,
+  rows: { id: string; values: Record<string, unknown> }[],
+) {
+  if (!rows.length) return 0;
+  const [result] = await tx.$queryRaw<
+    { matched: number; oversized: boolean | null }[]
+  >`
+    WITH updated AS (
+      UPDATE "forcemultiplier"."ContactMirror" c SET "extraFields" = c."extraFields" || r.patch
+      FROM jsonb_to_recordset(${JSON.stringify(rows.map((row) => ({ id: row.id, patch: row.values })))}::jsonb) AS r(id text, patch jsonb)
+      WHERE c."orgId"=${orgId} AND c."salesforceId"=r.id AND c."deletedAt" IS NULL
+      RETURNING c."extraFields"
+    )
+    SELECT count(*)::int AS matched, bool_or(length("extraFields"::text)>16384) AS oversized FROM updated
+  `;
+  if (result.oversized)
+    throw new AppError(
+      "The selected fields exceed the mirror size limit for a Contact.",
+    );
+  return result.matched;
+}
+
+export async function importMirrorFields(
+  jobId: string,
+  rows?: string[][],
+  acceptMissing?: number,
+) {
+  const account = await connection("salesforce");
+  if (!account.tokens || !account.externalId)
+    throw new AppError("Connect Salesforce first.", 409);
+  const orgId = account.externalId;
+  return db.$transaction(
+    async (tx) => {
+      const sync = await tx.contactMirrorSync.findUniqueOrThrow({
+        where: { id: SYNC_ID },
+      });
+      const job = sync.backfill as FieldBackfill | null;
+      if (
+        sync.enabled ||
+        sync.phase !== "backfill" ||
+        sync.orgId !== orgId ||
+        job?.id !== jobId
+      )
+        throw new AppError(
+          "Pause the field import and refresh its settings.",
+          409,
+        );
+      const owner = await tx.contactMirrorSync.updateMany({
+        where: {
+          id: SYNC_ID,
+          enabled: false,
+          phase: "backfill",
+          orgId,
+          backfill: { equals: sync.backfill! },
+        },
+        data: { error: null },
+      });
+      if (!owner.count)
+        throw new AppError("Field settings changed. Refresh and retry.", 409);
+      const fields = Object.keys(job.types);
+      if (rows) {
+        const batch = rows.map((cells) => {
+          try {
+            if (cells.length !== fields.length + 1)
+              throw new Error("Unexpected CSV column count.");
+            return {
+              id: contactId(cells[0]),
+              values: Object.fromEntries(
+                fields.map((f, i) => [
+                  f,
+                  csvFieldValue(cells[i + 1], job.types[f]),
+                ]),
+              ),
+            };
+          } catch (e) {
+            throw new AppError((e as Error).message);
+          }
+        });
+        if (new Set(batch.map((r) => r.id)).size !== batch.length)
+          throw new AppError("Duplicate Contact Id in batch.");
+        return { matched: await mergeFieldValues(tx, orgId, batch) };
+      }
+      const [result] = await tx.$queryRaw<{ missing: number }[]>`
+      SELECT count(*)::int AS missing FROM "forcemultiplier"."ContactMirror"
+      WHERE "orgId"=${orgId} AND "deletedAt" IS NULL AND NOT ("extraFields" ?& ARRAY[${Prisma.join(fields)}]::text[])
+    `;
+      if (!result.missing || acceptMissing === result.missing)
+        await tx.contactMirrorSync.update({
+          where: { id: SYNC_ID },
+          data: {
+            phase: "idle",
+            backfill: Prisma.DbNull,
+            queryCursor: null,
+            processed: 0,
+            total: 0,
+            dueAt: new Date(),
+          },
+        });
+      return { missing: result.missing };
+    },
+    { timeout: 60000 },
+  );
+}
+
+async function backfillPage(sync: ContactMirrorSync, lease: Date) {
+  const job = sync.backfill as FieldBackfill;
+  const fields = Object.keys(job.types);
+  const query =
+    fieldQuery(job, selectedExclusions(sync.exclusions), sync.queryCursor) +
+    " LIMIT 2000";
+  const page = await providerRequest(
+    "salesforce",
+    `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(query)}`,
+    { headers: { "Sforce-Query-Options": "batchSize=2000" } },
+    { externalId: sync.orgId! },
+  );
+  if (
+    !Array.isArray(page?.records) ||
+    typeof page.done !== "boolean" ||
+    (!page.done && !page.records.length)
+  )
+    throw new AppError("Incomplete Salesforce field page.", 502);
+  const rows = page.records.map((record: Record<string, unknown>) => {
+    if (
+      typeof record.Id !== "string" ||
+      !sfId(record.Id) ||
+      !record.Id.startsWith("003")
+    )
+      throw new AppError("Invalid Salesforce Contact Id.", 502);
+    const values = Object.fromEntries(
+      fields.map((f) => {
+        const value = record[f];
+        if (
+          value !== null &&
+          typeof value !== "boolean" &&
+          !(typeof value === "number" && Number.isFinite(value)) &&
+          !(typeof value === "string" && value.length <= 4096)
+        )
+          throw new AppError("Invalid Salesforce field value.", 502);
+        return [f, value];
+      }),
+    );
+    return { id: record.Id, values };
+  });
+  const done = page.done && rows.length < 2000;
+  const last = rows.at(-1)?.id;
+  if (!done && last === sync.queryCursor)
+    throw new AppError("The field scan did not advance.", 502);
+  await db.$transaction(
+    async (tx) => {
+      const owner = await tx.contactMirrorSync.updateMany({
+        where: {
+          id: SYNC_ID,
+          enabled: true,
+          phase: "backfill",
+          leaseUntil: lease,
+        },
+        data: {
+          phase: done ? "idle" : "backfill",
+          backfill: done ? Prisma.DbNull : job,
+          queryCursor: done ? null : last,
+          processed: done ? 0 : sync.processed + rows.length,
+          total: done ? 0 : sync.total,
+          leaseUntil: null,
+          error: null,
+          dueAt: new Date(),
+        },
+      });
+      if (!owner.count)
+        throw new AppError("Field import paused. Retry this page.", 409);
+      await mergeFieldValues(tx, sync.orgId!, rows);
+    },
+    { timeout: 60000 },
+  );
+  return { phase: "backfill", processed: sync.processed + rows.length, done };
+}
+
 export async function runContactMirrorStep() {
   const lease = new Date(Date.now() + LEASE);
   const claim = await db.contactMirrorSync.updateMany({
@@ -1058,6 +1335,7 @@ export async function runContactMirrorStep() {
             ...(restart
               ? {
                   phase: "bootstrap",
+                  backfill: Prisma.DbNull,
                   cursor: null,
                   deletedThrough: null,
                   scanUntil: null,
@@ -1073,6 +1351,7 @@ export async function runContactMirrorStep() {
         });
       }
     }
+    if (sync.phase === "backfill") return await backfillPage(sync, lease);
     if (sync.phase === "idle") {
       if (
         !sync.cursor ||

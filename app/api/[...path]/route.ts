@@ -35,6 +35,7 @@ import {
 } from "@/lib/funraisin";
 import {
   contactMirrorState,
+  importMirrorFields,
   rebuildContactMirror,
   runContactMirrorStep,
   setContactMirrorEnabled,
@@ -988,6 +989,20 @@ async function handle(
         .object({ fields: z.array(z.string().max(100)).max(30) })
         .parse(await body(request));
       return json(await setContactMirrorFields(fields));
+    }
+    if (key === "contact-mirror/field-import" && method === "POST") {
+      const { id, rows, acceptMissing } = z
+        .object({
+          id: z.string().uuid(),
+          rows: z
+            .array(z.array(z.string().max(4096)).min(2).max(31))
+            .min(1)
+            .max(2000)
+            .optional(),
+          acceptMissing: z.number().int().positive().optional(),
+        })
+        .parse(await body(request, 700000));
+      return json(await importMirrorFields(id, rows, acceptMissing));
     }
     if (key === "contact-mirror/exclusions" && method === "PUT") {
       const { rules } = z
