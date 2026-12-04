@@ -414,7 +414,7 @@ export function ContactQueryBuilder({
             <p className="query-empty">
               {group.id === 0
                 ? mirrorOnly
-                  ? "Add conditions to keep matching Contacts out of the mirror."
+                  ? "No Contacts excluded."
                   : "Start with a condition to narrow your audience."
                 : "Add a condition to this group."}
             </p>

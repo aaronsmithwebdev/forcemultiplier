@@ -52,7 +52,7 @@ export function FieldBrowser({
       </div>
       <p>
         {contactOnly
-          ? "Search every Contact field visible to the connected Salesforce user. Fields that cannot be safely mirrored are shown with a reason."
+          ? "Choose fields to copy. Unavailable fields show why."
           : "Follow a related object to pick its custom fields. These values will be included in your pulled contacts."}
       </p>
       {!contactOnly && (

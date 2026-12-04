@@ -1314,6 +1314,138 @@ td strong {
 .connection-card {
   padding: 28px;
 }
+.mirror-card {
+  grid-column: 1 / -1;
+  padding: 28px 32px;
+}
+.mirror-card-head,
+.mirror-card-title,
+.mirror-main,
+.mirror-actions {
+  display: flex;
+  align-items: center;
+}
+.mirror-card-head {
+  justify-content: space-between;
+  gap: 20px;
+}
+.mirror-card-title {
+  gap: 16px;
+  min-width: 0;
+}
+.mirror-card-title .provider-logo {
+  flex: none;
+}
+.mirror-card-title p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mirror-main {
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 24px;
+  padding: 20px 22px;
+  border: 1px solid #e0e9dc;
+  border-radius: 9px;
+  background: #f7faf5;
+}
+.mirror-state {
+  flex: 1;
+  min-width: 0;
+  max-width: 650px;
+}
+.mirror-state strong,
+.mirror-state span {
+  display: block;
+}
+.mirror-state strong {
+  font-size: 15px;
+}
+.mirror-state span {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.mirror-state .progress-track {
+  margin: 14px 0 0;
+}
+.mirror-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mirror-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.mirror-card > .mirror-hint {
+  margin-top: 12px;
+}
+.mirror-settings {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.mirror-settings > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mirror-settings > summary::-webkit-details-marker {
+  display: none;
+}
+.mirror-settings > summary span {
+  color: var(--muted);
+  font-weight: 400;
+}
+.mirror-settings > summary::after {
+  content: "+";
+  margin-left: auto;
+  color: var(--green);
+  font-size: 18px;
+}
+.mirror-settings[open] > summary::after {
+  content: "−";
+}
+.mirror-settings-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  padding-top: 20px;
+}
+.mirror-settings-body > .field-browser,
+.mirror-settings-body > .contact-query-builder {
+  width: 100%;
+  max-width: 720px;
+}
+.mirror-settings-body > .field-browser {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.mirror-field-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mirror-field-list li {
+  max-width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f7f8f3;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
 .connection-card-top {
   display: flex;
   justify-content: space-between;
@@ -2741,6 +2873,16 @@ td strong {
   .connection-grid {
     grid-template-columns: 1fr;
   }
+  .mirror-main {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .mirror-state {
+    width: 100%;
+  }
+  .mirror-actions {
+    justify-content: flex-start;
+  }
   .contact-overview-grid {
     grid-template-columns: 1fr;
   }
@@ -2781,6 +2923,23 @@ td strong {
   }
 }
 @media (max-width: 550px) {
+  .mirror-card-head {
+    align-items: flex-start;
+  }
+  .mirror-card-title {
+    align-items: flex-start;
+  }
+  .mirror-card-title .provider-logo {
+    width: 40px;
+    height: 40px;
+    font-size: 18px;
+  }
+  .mirror-settings > summary {
+    flex-wrap: wrap;
+  }
+  .mirror-settings > summary::after {
+    align-self: flex-start;
+  }
   .footer-grid,
   .campaign-footer-options {
     grid-template-columns: 1fr;

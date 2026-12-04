@@ -55,12 +55,8 @@ type MirrorStatus = {
   fields: string[];
   exclusions: QueryGroup;
   phase: string;
-  orgId?: string | null;
   processed?: number;
   total?: number;
-  lastFullCount?: number | null;
-  coveredThrough?: string | null;
-  deletedThrough?: string | null;
   lastCompletedAt?: string | null;
   error?: string | null;
   schedulerReady: boolean;
@@ -92,12 +88,16 @@ export function Connections() {
         <Loading />
       ) : (
         <div className="connection-grid">
+          <ContactMirrorCard
+            salesforceConnected={rows.some(
+              (row) => row.provider === "salesforce" && row.connected,
+            )}
+          />
           {rows.map((row) => (
             <ConnectionCard key={row.provider} row={row} refresh={load} />
           ))}
           <ResendCard />
           <FunraisinCard />
-          <ContactMirrorCard />
         </div>
       )}
       <div className="info-strip">
@@ -204,7 +204,11 @@ function FunraisinCard() {
     </section>
   );
 }
-function ContactMirrorCard() {
+function ContactMirrorCard({
+  salesforceConnected,
+}: {
+  salesforceConnected: boolean;
+}) {
   const date = useDate();
   const [status, setStatus] = useState<MirrorStatus | null>(null);
   const [fields, setFields] = useState<string[]>([]);
@@ -217,6 +221,7 @@ function ContactMirrorCard() {
   const [busy, setBusy] = useState(false);
   async function load() {
     const next = await api("contact-mirror");
+    setError("");
     setStatus(next);
     setFields(next.fields);
     setExclusions(next.exclusions);
@@ -241,147 +246,204 @@ function ContactMirrorCard() {
       setBusy(false);
     }
   }
+  const changed =
+    status &&
+    (JSON.stringify(fields) !== JSON.stringify(status.fields) ||
+      JSON.stringify(exclusions) !== JSON.stringify(status.exclusions));
+  const scanning = status && status.enabled && status.phase !== "idle";
+  const progress = status?.total
+    ? Math.min(100, Math.round(((status.processed || 0) / status.total) * 100))
+    : 0;
+  const phaseLabel: Record<string, string> = {
+    bootstrap: "Importing Contacts",
+    changes: "Updating Contacts",
+    excluded: "Applying exclusions",
+    deletions: "Checking deleted Contacts",
+    idle: "Waiting for next update",
+  };
   return (
-    <section className="card connection-card">
-      <div className="connection-card-top">
-        <span className="provider-logo salesforce">sf</span>
+    <section className="card connection-card mirror-card">
+      <div className="mirror-card-head">
+        <div className="mirror-card-title">
+          <span className="provider-logo salesforce">sf</span>
+          <div>
+            <h2>Salesforce Contact mirror</h2>
+            <p>Copies selected Contact fields into this workspace.</p>
+          </div>
+        </div>
         <Badge tone={status?.enabled ? "green" : ""}>
-          {status?.enabled ? "Enabled" : "Off"}
+          {status?.enabled
+            ? "On"
+            : status?.lastCompletedAt || status?.processed
+              ? "Paused"
+              : "Off"}
         </Badge>
       </div>
-      <h2>Salesforce Contact mirror</h2>
-      <p className="card-description">
-        Private, read-only copy of Contact identity, opt-out and selected
-        fields. This stage does not change audiences or sending.
-      </p>
       <Notice message={error || status?.error || ""} />
       {status ? (
-        <div className="connected-details">
-          <p>Phase: {status.phase.replaceAll("_", " ")}</p>
-          {status.orgId && <p>Salesforce org: {status.orgId}</p>}
-          {!!status.total && (
-            <p>
-              {status.processed || 0} of {status.total} records in this scan
-            </p>
-          )}
-          {status.lastFullCount !== null &&
-            status.lastFullCount !== undefined && (
-              <p>Last full Salesforce scan: {status.lastFullCount} Contacts</p>
-            )}
-          <small>
-            Contact changes covered through {date(status.coveredThrough)} ·
-            deletions through {date(status.deletedThrough)}
-          </small>
-          <small>Last complete cycle {date(status.lastCompletedAt)}</small>
-          {!status.schedulerReady && (
-            <p>Set CRON_SECRET to allow scheduled mirror steps.</p>
-          )}
-          <p>
-            Always copied: Contact ID, email, first and last name, email
-            opt-out, modification time.
-          </p>
-          {status.enabled ? (
-            <>
-              <p>
-                Additional fields:{" "}
-                {status.fields.length ? status.fields.join(", ") : "None"}.
-              </p>
-              <p>
-                Mirror exclusions:{" "}
-                {status.exclusions.items.length ? "Configured" : "None"}. Pause
-                the mirror to edit them.
-              </p>
-            </>
-          ) : (
-            <>
-              <FieldBrowser
-                selected={fields}
-                onChange={setFields}
-                contactOnly
-              />
-              <p>
-                Saving a changed selection clears old optional values and starts
-                a full Contact rescan when enabled.
-              </p>
+        <>
+          <div className="mirror-main">
+            <div className="mirror-state" role="status">
+              <strong>
+                {status.enabled
+                  ? phaseLabel[status.phase] || "Syncing Contacts"
+                  : changed
+                    ? "Save settings to continue"
+                    : !salesforceConnected
+                      ? "Connect Salesforce to start"
+                      : status.lastCompletedAt
+                        ? "Sync paused"
+                        : "Ready to start"}
+              </strong>
+              {scanning && status.total ? (
+                <>
+                  <span>
+                    {(status.processed || 0).toLocaleString()} of{" "}
+                    {status.total.toLocaleString()} Contacts · {progress}%
+                  </span>
+                  <div
+                    className="progress-track"
+                    role="progressbar"
+                    aria-label="Contact sync progress"
+                    aria-valuenow={status.processed || 0}
+                    aria-valuemin={0}
+                    aria-valuemax={status.total}
+                  >
+                    <div style={{ width: `${progress}%` }} />
+                  </div>
+                </>
+              ) : status.lastCompletedAt ? (
+                <span>Last completed {date(status.lastCompletedAt)}</span>
+              ) : status.enabled ? (
+                <span>Preparing this step</span>
+              ) : !salesforceConnected ? (
+                <span>Use the Salesforce card below to connect.</span>
+              ) : (
+                <span>Start the mirror to copy Contacts from Salesforce.</span>
+              )}
+            </div>
+            <div className="mirror-actions">
               <Button
-                variant="secondary"
+                variant={status.enabled ? "secondary" : ""}
                 busy={busy}
                 disabled={
-                  JSON.stringify(fields) === JSON.stringify(status.fields)
+                  !status.enabled &&
+                  (!salesforceConnected || changed || !exclusionsValid)
                 }
                 onClick={() =>
-                  void action("PUT", "contact-mirror/fields", { fields })
-                }
-              >
-                Save selected fields
-              </Button>
-              <ContactQueryBuilder
-                initialRules={status.exclusions}
-                onRulesChange={setExclusions}
-                onValidityChange={setExclusionsValid}
-                mirrorOnly
-                title="Mirror exclusions"
-                description="Contacts matching these AND/OR conditions are removed from the private mirror. No conditions means no exclusions."
-              />
-              <p>
-                Saving exclusions starts a full Contact rescan. Existing matches
-                are removed as the scan completes.
-              </p>
-              <Button
-                variant="secondary"
-                busy={busy}
-                disabled={
-                  !exclusionsValid ||
-                  JSON.stringify(exclusions) ===
-                    JSON.stringify(status.exclusions)
-                }
-                onClick={() =>
-                  void action("PUT", "contact-mirror/exclusions", {
-                    rules: exclusions,
+                  void action("PUT", "contact-mirror", {
+                    enabled: !status.enabled,
                   })
                 }
               >
-                Save exclusions
+                {status.enabled
+                  ? "Pause sync"
+                  : status.lastCompletedAt || status.processed
+                    ? "Resume sync"
+                    : "Start sync"}
               </Button>
-            </>
-          )}
-          <div className="button-row">
-            <Button
-              variant="secondary"
-              busy={busy}
-              disabled={
-                !status.enabled &&
-                (JSON.stringify(fields) !== JSON.stringify(status.fields) ||
-                  JSON.stringify(exclusions) !==
-                    JSON.stringify(status.exclusions) ||
-                  !exclusionsValid)
-              }
-              onClick={() =>
-                void action("PUT", "contact-mirror", {
-                  enabled: !status.enabled,
-                })
-              }
-            >
-              {status.enabled ? "Pause mirror" : "Enable mirror"}
-            </Button>
-            {status.enabled && (
               <Button
                 variant="ghost"
                 disabled={busy}
-                onClick={() => void action("POST", "contact-mirror/step")}
+                onClick={() => void load().catch((e) => setError(e.message))}
               >
-                <Play size={15} /> Run next step
+                <RefreshCw size={15} /> Refresh
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => void load().catch((e) => setError(e.message))}
-            >
-              <RefreshCw size={15} /> Refresh
-            </Button>
+            </div>
           </div>
-        </div>
+          {!status.schedulerReady && (
+            <p className="mirror-hint">
+              Automatic sync is unavailable. Set CRON_SECRET to run it on a
+              schedule.
+            </p>
+          )}
+          <details className="mirror-settings">
+            <summary>
+              Fields and exclusions
+              <span>
+                {status.fields.length} extra{" "}
+                {status.fields.length === 1 ? "field" : "fields"} ·{" "}
+                {status.exclusions.items.length
+                  ? "Exclusions on"
+                  : "No exclusions"}
+              </span>
+            </summary>
+            <div className="mirror-settings-body">
+              {status.enabled ? (
+                <>
+                  <p className="mirror-hint">
+                    Pause sync to change these settings.
+                  </p>
+                  {status.fields.length ? (
+                    <ul className="mirror-field-list">
+                      {status.fields.map((field) => (
+                        <li key={field}>{field}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mirror-hint">No extra fields selected.</p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <FieldBrowser
+                    selected={fields}
+                    onChange={setFields}
+                    contactOnly
+                  />
+                  <Button
+                    variant="secondary"
+                    busy={busy}
+                    disabled={
+                      JSON.stringify(fields) === JSON.stringify(status.fields)
+                    }
+                    onClick={() =>
+                      void action("PUT", "contact-mirror/fields", { fields })
+                    }
+                  >
+                    Save fields
+                  </Button>
+                  <ContactQueryBuilder
+                    initialRules={status.exclusions}
+                    onRulesChange={setExclusions}
+                    onValidityChange={setExclusionsValid}
+                    mirrorOnly
+                    title="Exclude Contacts"
+                    description="Matching Contacts are left out of this copy."
+                  />
+                  <Button
+                    variant="secondary"
+                    busy={busy}
+                    disabled={
+                      !exclusionsValid ||
+                      JSON.stringify(exclusions) ===
+                        JSON.stringify(status.exclusions)
+                    }
+                    onClick={() =>
+                      void action("PUT", "contact-mirror/exclusions", {
+                        rules: exclusions,
+                      })
+                    }
+                  >
+                    Save exclusions
+                  </Button>
+                  <p className="mirror-hint">
+                    Changing settings starts a full scan.
+                  </p>
+                </>
+              )}
+              {status.enabled && (
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void action("POST", "contact-mirror/step")}
+                >
+                  <Play size={15} /> Run one step now
+                </Button>
+              )}
+            </div>
+          </details>
+        </>
       ) : (
         !error && <Loading />
       )}
