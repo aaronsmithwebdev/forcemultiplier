@@ -610,21 +610,13 @@ async function saveContactPage(
       "Salesforce returned an incomplete Contact page. The mirror did not advance.",
       502,
     );
-  const rows: ReturnType<typeof mirrorContactRow>[] = page.records.map(
+  const pageRows: ReturnType<typeof mirrorContactRow>[] = page.records.map(
     (record: SalesforceContact) =>
       mirrorContactRow(record, sync.orgId!, fields),
   );
-  if (
-    rows.some(
-      (row: ReturnType<typeof mirrorContactRow>) =>
-        row.systemModstamp > boundary,
-    )
-  )
-    throw new AppError(
-      "Salesforce returned Contacts beyond the mirror boundary.",
-      502,
-    );
-  const processed = sync.processed + rows.length;
+  const rows = pageRows.filter((row) => row.systemModstamp <= boundary);
+  const deferred = pageRows.filter((row) => row.systemModstamp > boundary);
+  const processed = sync.processed + pageRows.length;
   if (processed > page.totalSize || (page.done && processed !== page.totalSize))
     throw new AppError(
       "The Contact page count changed during extraction. Restart the mirror scan.",
@@ -692,6 +684,12 @@ async function saveContactPage(
         409,
       );
     await lockPeople(tx, sync.orgId!);
+    // Keep previously mirrored Contacts from being mistaken for deletions during a rebuild.
+    if (scanId && deferred.length)
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE "forcemultiplier"."ContactMirror" SET "lastSeenScan" = ${scanId}
+        WHERE "orgId" = ${sync.orgId} AND "salesforceId" IN (${Prisma.join(deferred.map((row) => row.salesforceId))})
+      `);
     const freshRows = rows.length
       ? await tx.$queryRaw<{ salesforceId: string }[]>(Prisma.sql`
       SELECT r.id AS "salesforceId" FROM (VALUES ${Prisma.join(rows.map((r) => Prisma.sql`(${r.salesforceId}, ${r.systemModstamp}::timestamp)`))}) r(id, stamp)
@@ -748,6 +746,17 @@ async function saveContactPage(
       WHERE p."orgId" = ${sync.orgId} AND c."orgId"=p."orgId" AND c."salesforceId"=p."salesforceId" AND c."deletedAt" IS NOT NULL
     `);
   });
+  if (deferred.length)
+    console.warn(
+      "Contact mirror deferred Contacts updated after the scan boundary",
+      {
+        phase: sync.phase,
+        count: deferred.length,
+        boundary: boundary.toISOString(),
+        processed,
+        total: page.totalSize,
+      },
+    );
   return {
     phase: sync.phase,
     processed,

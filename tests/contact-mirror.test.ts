@@ -45,6 +45,12 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
     SystemModstamp: new Date(now - 5 * 60_000).toISOString(),
     Region__c: "South",
   });
+  const futureRecord = {
+    ...record(id2),
+    SystemModstamp: new Date(
+      Math.floor((now - 60_000) / 60_000) * 60_000,
+    ).toISOString(),
+  };
   const sync: any = {
     id: "salesforce",
     enabled: true,
@@ -66,6 +72,8 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   };
   const queries: string[] = [];
   const writes: any[] = [];
+  const warnings: any[][] = [];
+  mock(t, console, "warn", (...args: any[]) => warnings.push(args));
   let failPage = true;
   let failExclusionPage = false;
   let connectedOrg = "org-1";
@@ -119,7 +127,7 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
         deletedRecords: [{ id: id1, deletedDate: end }],
       };
     } else if (url.includes("/query/locator")) {
-      data = { done: true, totalSize: 2, records: [record(id2)] };
+      data = { done: true, totalSize: 2, records: [futureRecord] };
     } else if (url.includes("/query?q=")) {
       const soql = new URL(url).searchParams.get("q")!;
       data = soql.includes("Opt_out_ALL_Comms__c")
@@ -133,7 +141,7 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
             ? { done: false, totalSize: 1, records: [{ Id: id2 }] }
             : { done: true, totalSize: 1, records: [{ Id: id2 }] }
         : soql.includes("SystemModstamp >=")
-          ? { done: true, totalSize: 0, records: [] }
+          ? { done: true, totalSize: 1, records: [futureRecord] }
           : failPage
             ? { done: false, totalSize: 2, records: [record(id1)] }
             : {
@@ -167,9 +175,20 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   assert.equal(sync.lastFullCount, 2);
   const sqlText = (sql: any) =>
     (Array.isArray(sql) ? sql : sql.strings).join("");
+  const contactInserts = () =>
+    writes.filter((sql) =>
+      sqlText(sql).includes('INSERT INTO "forcemultiplier"."ContactMirror"'),
+    );
+  assert.equal(contactInserts().length, 1);
+  assert.ok(
+    writes.some((sql) => sqlText(sql).includes('SET "lastSeenScan" =')),
+  );
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].count, 1);
   assert.ok(writes.some((sql) => sqlText(sql).includes("IS DISTINCT FROM")));
   clock += 60_000;
   await runContactMirrorStep();
+  assert.equal(contactInserts().length, 2);
   assert.equal(sync.phase, "deletions");
   await runContactMirrorStep();
   assert.equal(sync.phase, "idle");
