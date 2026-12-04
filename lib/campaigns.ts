@@ -55,6 +55,14 @@ export async function listCampaigns(search = "") {
       subject: true,
       createdAt: true,
       updatedAt: true,
+      send: {
+        select: {
+          status: true,
+          createdAt: true,
+          finishedAt: true,
+          _count: { select: { recipients: true } },
+        },
+      },
     },
   });
 }

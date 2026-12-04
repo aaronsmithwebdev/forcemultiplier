@@ -1,7 +1,15 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { MailPlus, Plus, Search, Trash2 } from "lucide-react";
+import {
+  ArrowUpRight,
+  Mail,
+  MailPlus,
+  MoreHorizontal,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { api, Button, Empty, Heading, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
 
@@ -11,14 +19,30 @@ type CampaignRow = {
   status: string;
   subject: string;
   updatedAt: string;
+  send: {
+    status: string;
+    createdAt: string;
+    finishedAt: string | null;
+    _count: { recipients: number };
+  } | null;
 };
 type TemplateRow = { id: string; name: string };
+
+export function campaignListStatus(row: CampaignRow) {
+  if (!row.send) return { label: "Draft", group: "draft", tone: "" };
+  if (row.send.status === "sent")
+    return { label: "Sent", group: "sent", tone: "green" };
+  if (["failed", "review"].includes(row.send.status))
+    return { label: "Needs review", group: "active", tone: "amber" };
+  return { label: "In progress", group: "active", tone: "amber" };
+}
 
 export function Campaigns() {
   const date = useDate();
   const [rows, setRows] = useState<CampaignRow[] | null>(null);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [templateId, setTemplateId] = useState("");
@@ -34,8 +58,10 @@ export function Campaigns() {
       .catch((cause) => setError(cause.message));
   }, []);
 
-  const filtered = rows?.filter((row) =>
-    `${row.name} ${row.subject}`.toLowerCase().includes(search.toLowerCase()),
+  const filtered = rows?.filter(
+    (row) =>
+      (filter === "all" || campaignListStatus(row).group === filter) &&
+      `${row.name} ${row.subject}`.toLowerCase().includes(search.toLowerCase()),
   );
 
   async function create() {
@@ -125,8 +151,41 @@ export function Campaigns() {
           </div>
         </section>
       )}
-      <section className="card">
-        <div className="section-toolbar">
+      <section className="card campaign-list">
+        <div className="campaign-list-toolbar">
+          <div
+            className="campaign-filters"
+            role="group"
+            aria-label="Filter campaigns"
+          >
+            {(["all", "draft", "sent", "active"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={filter === value ? "selected" : ""}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+              >
+                {
+                  {
+                    all: "All",
+                    draft: "Drafts",
+                    sent: "Sent",
+                    active: "Sending & review",
+                  }[value]
+                }
+                {rows && (
+                  <span>
+                    {value === "all"
+                      ? rows.length
+                      : rows.filter(
+                          (row) => campaignListStatus(row).group === value,
+                        ).length}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
           <div className="search-box">
             <Search size={17} />
             <input
@@ -140,65 +199,92 @@ export function Campaigns() {
         {!rows ? (
           <Loading />
         ) : !filtered?.length ? (
-          <Empty title={search ? "No matching campaigns" : "No campaigns"}>
-            {!search && (
+          <Empty
+            title={
+              search || filter !== "all"
+                ? "No matching campaigns"
+                : "No campaigns"
+            }
+          >
+            {!search && filter === "all" && (
               <Button onClick={() => setCreating(true)}>
                 <MailPlus size={17} /> Create a campaign
               </Button>
             )}
           </Empty>
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Campaign</th>
-                  <th>Subject</th>
-                  <th>Last updated</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((row) => (
-                  <tr key={row.id}>
-                    <td>
-                      <Link
-                        className="audience-name"
-                        href={`/campaigns/${row.id}/design`}
-                      >
-                        <span className="row-icon">
-                          <MailPlus size={17} />
-                        </span>
-                        <div>
-                          <strong>{row.name}</strong>
-                          <small>{row.status}</small>
-                        </div>
-                      </Link>
-                    </td>
-                    <td>
-                      {row.subject || <span className="muted">Not set</span>}
-                    </td>
-                    <td>{date(row.updatedAt)}</td>
-                    <td className="template-row-actions">
-                      <Link
-                        className="button secondary"
-                        href={`/campaigns/${row.id}/design`}
-                      >
-                        Open
-                      </Link>
-                      <button
-                        className="button ghost icon-button"
-                        aria-label={`Delete ${row.name}`}
-                        disabled={busy === row.id}
-                        onClick={() => void remove(row)}
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="campaign-list-rows">
+            {filtered.map((row) => {
+              const status = campaignListStatus(row);
+              const href = `/campaigns/${row.id}/${row.send ? "audience" : "design"}`;
+              return (
+                <article className="campaign-list-row" key={row.id}>
+                  <span className="campaign-list-icon" aria-hidden="true">
+                    <Mail size={21} />
+                  </span>
+                  <div className="campaign-list-main">
+                    <Link className="campaign-list-title" href={href}>
+                      {row.name}
+                    </Link>
+                    <p>{row.subject || "Subject not set"}</p>
+                    <div className="campaign-list-meta">
+                      <span className={`badge ${status.tone}`}>
+                        {status.label}
+                      </span>
+                      <span>
+                        {row.send?.status === "sent" && row.send.finishedAt
+                          ? "Sent"
+                          : row.send
+                            ? "Started"
+                            : "Updated"}{" "}
+                        {date(
+                          row.send?.status === "sent" && row.send.finishedAt
+                            ? row.send.finishedAt
+                            : row.send?.createdAt || row.updatedAt,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  {row.send?.status === "sent" && (
+                    <div className="campaign-list-recipients">
+                      <strong>
+                        {row.send._count.recipients.toLocaleString()}
+                      </strong>
+                      <span>recipients</span>
+                    </div>
+                  )}
+                  <div className="campaign-list-actions">
+                    <Link className="button secondary" href={href}>
+                      {row.send ? "View send" : "Continue"}{" "}
+                      <ArrowUpRight size={15} />
+                    </Link>
+                    <details className="campaign-list-menu">
+                      <summary aria-label={`More actions for ${row.name}`}>
+                        <MoreHorizontal size={19} />
+                      </summary>
+                      <div>
+                        <Link href={`/campaigns/${row.id}/design`}>Design</Link>
+                        <Link href={`/campaigns/${row.id}/settings`}>
+                          Send settings
+                        </Link>
+                        <Link href={`/campaigns/${row.id}/audience`}>
+                          Audience
+                        </Link>
+                        {!row.send && (
+                          <button
+                            type="button"
+                            disabled={busy === row.id}
+                            onClick={() => void remove(row)}
+                          >
+                            <Trash2 size={15} /> Delete draft
+                          </button>
+                        )}
+                      </div>
+                    </details>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </section>
