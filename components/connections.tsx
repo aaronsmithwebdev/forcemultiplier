@@ -234,12 +234,9 @@ function ContactMirrorCard({
     setError("");
     try {
       const next = await api(path, method, data);
-      if (path.endsWith("/step")) await load();
-      else {
-        setStatus(next);
-        if (path.endsWith("/fields")) setFields(next.fields);
-        if (path.endsWith("/exclusions")) setExclusions(next.exclusions);
-      }
+      setStatus(next);
+      if (path.endsWith("/fields")) setFields(next.fields);
+      if (path.endsWith("/exclusions")) setExclusions(next.exclusions);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -353,8 +350,8 @@ function ContactMirrorCard({
           </div>
           {!status.schedulerReady && (
             <p className="mirror-hint">
-              Automatic sync is unavailable. Set CRON_SECRET to run it on a
-              schedule.
+              Automatic updates are not set up. Ask your system administrator to
+              enable scheduling.
             </p>
           )}
           <details className="mirror-settings">
@@ -431,15 +428,6 @@ function ContactMirrorCard({
                     Changing settings starts a full scan.
                   </p>
                 </>
-              )}
-              {status.enabled && (
-                <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => void action("POST", "contact-mirror/step")}
-                >
-                  <Play size={15} /> Run one step now
-                </Button>
               )}
             </div>
           </details>
