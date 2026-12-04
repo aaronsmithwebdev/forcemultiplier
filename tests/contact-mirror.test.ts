@@ -77,6 +77,7 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   const warnings: any[][] = [];
   mock(t, console, "warn", (...args: any[]) => warnings.push(args));
   let failPage = true;
+  let deletionFeedBehind = false;
   let failExclusionPage = false;
   let connectedOrg = "org-1";
   mock(t, db.connection, "findUnique", async () => ({
@@ -124,9 +125,13 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
     if (url.includes("/deleted/")) {
       const end = new URL(url).searchParams.get("end")!;
       data = {
-        latestDateCovered: end,
+        latestDateCovered: deletionFeedBehind
+          ? new Date(now - 6 * 3600000).toISOString()
+          : end,
         earliestDateAvailable: new Date(now - 10 * 86_400_000).toISOString(),
-        deletedRecords: [{ id: id1, deletedDate: end }],
+        deletedRecords: deletionFeedBehind
+          ? []
+          : [{ id: id1, deletedDate: end }],
       };
     } else if (url.includes("/query/locator")) {
       data = { done: true, totalSize: 2, records: [futureRecord] };
@@ -192,6 +197,17 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   await runContactMirrorStep();
   assert.equal(contactInserts().length, 2);
   assert.equal(sync.phase, "deletions");
+  deletionFeedBehind = true;
+  const before = sync.deletedThrough;
+  sync.error = "Previous deletion error";
+  await runContactMirrorStep();
+  assert.equal(sync.phase, "waiting_deletions");
+  assert.equal(sync.deletedThrough, before);
+  assert.equal(sync.lastCompletedAt, undefined);
+  assert.equal(sync.error, null);
+  assert.ok(sync.dueAt.getTime() > clock);
+  deletionFeedBehind = false;
+  clock = sync.dueAt.getTime();
   await runContactMirrorStep();
   assert.equal(sync.phase, "idle");
   assert.ok(sync.lastCompletedAt);
@@ -213,15 +229,12 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
     scanUntil: new Date(now - 10 * 86_400_000),
     dueAt: new Date(0),
   });
-  await assert.rejects(
-    runContactMirrorStep(),
-    /deletion history is incomplete/,
-  );
-  assert.equal(sync.deletedThrough, staleCursor);
+  assert.deepEqual(await runContactMirrorStep(), { rebuilding: true });
+  assert.equal(sync.phase, "bootstrap");
+  assert.equal(sync.deletedThrough, null);
   connectedOrg = "different-org";
   assert.deepEqual(await runContactMirrorStep(), { paused: true });
   assert.equal(sync.enabled, false);
-  assert.equal(sync.deletedThrough, staleCursor);
   connectedOrg = "org-1";
   Object.assign(sync, {
     enabled: true,

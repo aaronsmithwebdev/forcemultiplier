@@ -64,6 +64,7 @@ type MirrorStatus = {
   lastCompletedAt?: string | null;
   error?: string | null;
   schedulerReady: boolean;
+  nextCheckAt?: string | null;
 };
 export function Connections() {
   const [rows, setRows] = useState<Connection[] | null>(null),
@@ -123,6 +124,7 @@ function FunraisinCard() {
     currentYearOnly: boolean;
     historicalComplete: boolean;
     schedulerReady: boolean;
+    nextCheckAt?: string | null;
     status: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -263,6 +265,7 @@ function ContactMirrorCard({
     changes: "Updating Contacts",
     excluded: "Applying exclusions",
     deletions: "Checking deleted Contacts",
+    waiting_deletions: "Waiting for Salesforce deletion updates",
     idle: "Waiting for next update",
   };
   return (
@@ -300,7 +303,9 @@ function ContactMirrorCard({
                         ? "Sync paused"
                         : "Ready to start"}
               </strong>
-              {scanning && status.backfill ? (
+              {scanning && status.nextCheckAt ? (
+                <span>Next automatic check: {date(status.nextCheckAt)}</span>
+              ) : scanning && status.backfill ? (
                 <span>
                   {(status.processed || 0).toLocaleString()} Contacts checked
                 </span>

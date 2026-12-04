@@ -219,6 +219,7 @@ export async function contactMirrorState() {
           row.phase === "excluded" && row.scanId ? null : row.lastFullCount,
         coveredThrough: row.cursor,
         deletedThrough: row.deletedThrough,
+        nextCheckAt: row.phase === "waiting_deletions" ? row.dueAt : null,
         lastCompletedAt: row.lastCompletedAt,
         error: row.error,
         schedulerReady: Boolean(process.env.CRON_SECRET),
@@ -595,12 +596,25 @@ export async function rebuildContactMirror() {
       "Reconnect the original Salesforce org before rebuilding.",
       409,
     );
-  const updated = await db.contactMirrorSync.updateMany({
+  const updated = await resetContactScan(sync);
+
+  if (!updated.count)
+    throw new AppError(
+      "The Contact mirror is busy. Rebuild after the current step finishes.",
+      409,
+    );
+  return contactMirrorState();
+}
+
+function resetContactScan(sync: ContactMirrorSync, lease?: Date) {
+  return db.contactMirrorSync.updateMany({
     where: {
       id: SYNC_ID,
       enabled: true,
       orgId: sync.orgId,
-      OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+      ...(lease
+        ? { leaseUntil: lease }
+        : { OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }] }),
     },
     data: {
       phase: "bootstrap",
@@ -619,12 +633,20 @@ export async function rebuildContactMirror() {
       dueAt: new Date(),
     },
   });
-  if (!updated.count)
-    throw new AppError(
-      "The Contact mirror is busy. Rebuild after the current step finishes.",
-      409,
-    );
-  return contactMirrorState();
+}
+
+async function recoverDeletionHistory(
+  sync: ContactMirrorSync,
+  lease: Date,
+  reason: string,
+) {
+  const updated = await resetContactScan(sync, lease);
+  if (updated.count)
+    console.warn("Contact mirror scheduled a fresh scan", {
+      reason,
+      deletedThrough: sync.deletedThrough,
+    });
+  return { rebuilding: Boolean(updated.count) };
 }
 
 function minute(value: Date) {
@@ -966,6 +988,8 @@ async function saveExcludedPage(sync: ContactMirrorSync, lease: Date) {
 
 async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
   const start = minute(sync.deletedThrough!);
+  if (Date.now() - start.getTime() > 14 * DAY)
+    return recoverDeletionHistory(sync, lease, "Deletion checkpoint expired");
   const end = new Date(
     Math.min(start.getTime() + DAY, minute(sync.scanUntil!).getTime()),
   );
@@ -982,17 +1006,24 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
   const earliest = new Date(page?.earliestDateAvailable ?? "");
   if (
     !Array.isArray(page?.deletedRecords) ||
-    page.deletedRecords.length > MAX_DELETIONS ||
     Number.isNaN(through.getTime()) ||
-    minute(through) <= start ||
     through > end ||
-    Number.isNaN(earliest.getTime()) ||
-    earliest > start
+    Number.isNaN(earliest.getTime())
   )
     throw new AppError(
-      "Salesforce deletion history is incomplete or too large. The mirror needs a full reconciliation.",
-      409,
+      "Salesforce returned an unreadable deletion history. The mirror will retry automatically.",
+      502,
     );
+  if (earliest > start || page.deletedRecords.length > MAX_DELETIONS)
+    return recoverDeletionHistory(
+      sync,
+      lease,
+      earliest > start
+        ? "Deletion history expired"
+        : "Deletion batch exceeds limit",
+    );
+  const waiting = minute(through) <= start;
+  const nextCheckAt = new Date(Date.now() + 15 * MINUTE);
   const rows = page.deletedRecords.map(
     (record: { id: unknown; deletedDate: unknown }) => {
       const deletedAt = new Date(String(record.deletedDate ?? ""));
@@ -1019,16 +1050,29 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
         orgId: sync.orgId,
         leaseUntil: lease,
       },
-      data: done
+      data: waiting
         ? {
-            phase: "idle",
-            deletedThrough: through,
-            scanUntil: null,
-            lastCompletedAt: new Date(),
-            dueAt: new Date(Date.now() + DAY),
+            phase: "waiting_deletions",
+            dueAt: nextCheckAt,
+            error: null,
             leaseUntil: null,
           }
-        : { deletedThrough: through, leaseUntil: null, error: null },
+        : done
+          ? {
+              phase: "idle",
+              error: null,
+              deletedThrough: through,
+              scanUntil: null,
+              lastCompletedAt: new Date(),
+              dueAt: new Date(Date.now() + DAY),
+              leaseUntil: null,
+            }
+          : {
+              phase: "deletions",
+              deletedThrough: through,
+              leaseUntil: null,
+              error: null,
+            },
     });
     if (!owner.count || lease.getTime() <= Date.now())
       throw new AppError(
@@ -1060,6 +1104,15 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
       `);
     }
   });
+  if (waiting) {
+    if (sync.phase !== "waiting_deletions")
+      console.info("Contact mirror waiting for Salesforce deletion coverage", {
+        start,
+        through,
+        nextCheckAt,
+      });
+    return { waiting: true };
+  }
   return {
     phase: "deletions",
     deleted: rows.length,
@@ -1352,15 +1405,21 @@ export async function runContactMirrorStep() {
       }
     }
     if (sync.phase === "backfill") return await backfillPage(sync, lease);
-    if (sync.phase === "idle") {
+    if (
+      sync.phase === "idle" ||
+      (sync.phase === "waiting_deletions" &&
+        sync.cursor &&
+        Date.now() - sync.cursor.getTime() >= DAY)
+    ) {
       if (
         !sync.cursor ||
         !sync.deletedThrough ||
         Date.now() - sync.deletedThrough.getTime() > 14 * DAY
       )
-        throw new AppError(
-          "Salesforce deletion history may have expired. A full reconciliation is required.",
-          409,
+        return await recoverDeletionHistory(
+          sync,
+          lease,
+          "Missing or expired checkpoint",
         );
       const nextBoundary = minute(new Date(Date.now() - 2 * MINUTE));
       if (nextBoundary <= sync.cursor) {
@@ -1400,7 +1459,8 @@ export async function runContactMirrorStep() {
       return result;
     }
     if (sync.phase === "excluded") return await saveExcludedPage(sync, lease);
-    if (sync.phase === "deletions") return await saveDeletedWindow(sync, lease);
+    if (sync.phase === "deletions" || sync.phase === "waiting_deletions")
+      return await saveDeletedWindow(sync, lease);
     throw new AppError(
       "Unknown Contact mirror phase. The mirror is paused.",
       409,
