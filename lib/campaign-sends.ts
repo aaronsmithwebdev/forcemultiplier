@@ -805,6 +805,7 @@ export async function cancelCampaignSend(campaignId: string) {
       "pending",
       "importing",
       "ready",
+      "waiting",
       "scheduled",
       "queued",
       "review",
@@ -833,7 +834,7 @@ export async function cancelCampaignSend(campaignId: string) {
     const changed = await db.campaignSend.updateMany({
       where: {
         id: send.id,
-        status: { in: ["pending", "importing", "ready"] },
+        status: { in: ["pending", "importing", "ready", "waiting"] },
         OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
       },
       data: { status: "canceled", finishedAt: new Date() },
@@ -938,6 +939,14 @@ export async function campaignSendStep(id?: string) {
     ? await db.campaignSend.findUnique({ where: { id } })
     : ((await db.campaignSend.findFirst({
         where: {
+          status: "waiting",
+          scheduledAt: { lte: new Date() },
+          OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+        },
+        orderBy: { scheduledAt: "asc" },
+      })) ??
+      (await db.campaignSend.findFirst({
+        where: {
           status: { in: active },
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
         },
@@ -987,12 +996,18 @@ export async function campaignSendStep(id?: string) {
       });
     return db.campaignSend.findUnique({ where: { id: send.id } });
   }
-  if (!send || !active.includes(send.status)) return send;
+  if (
+    !send ||
+    (!active.includes(send.status) && send.status !== "waiting") ||
+    (send.status === "waiting" &&
+      (!send.scheduledAt || send.scheduledAt > new Date()))
+  )
+    return send;
   const lease = new Date(Date.now() + 90_000);
   const acquired = await db.campaignSend.updateMany({
     where: {
       id: send.id,
-      status: { in: active },
+      status: { in: [...active, "waiting"] },
       OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
     },
     data: { leaseUntil: lease, error: null },
@@ -1006,8 +1021,16 @@ export async function campaignSendStep(id?: string) {
         ...send.includeRunIds,
         ...send.excludeRunIds,
       ]);
-      if (consent.ready) return false;
-      reason = consent.reason;
+      if (!consent.ready) reason = consent.reason;
+      else if (send.status === "waiting" && send.scheduledAt) {
+        const sync = await db.salesforceSuppressionSync.findUnique({
+          where: { id: "salesforce" },
+          select: { cursor: true },
+        });
+        if (sync?.cursor && sync.cursor >= send.scheduledAt) return false;
+        reason =
+          "Waiting for a completed Salesforce opt-out scan covering the planned send time.";
+      } else return false;
     } catch (error) {
       reason = publicError(error).error;
     }
@@ -1024,7 +1047,7 @@ export async function campaignSendStep(id?: string) {
   try {
     if (
       !send.serviceNotice &&
-      send.status !== "ready" &&
+      !["ready", "waiting"].includes(send.status) &&
       (await waitForConsent())
     )
       return db.campaignSend.findUnique({ where: { id: send.id } });
@@ -1217,7 +1240,11 @@ export async function campaignSendStep(id?: string) {
       });
       return db.campaignSend.update({
         where: { id: send.id },
-        data: { status: "ready", broadcastId, leaseUntil: null },
+        data: {
+          status: send.scheduledAt ? "waiting" : "ready",
+          broadcastId,
+          leaseUntil: null,
+        },
       });
     }
     if (!send.broadcastId)
@@ -1237,17 +1264,7 @@ export async function campaignSendStep(id?: string) {
     }
     if (await waitForConsent())
       return db.campaignSend.findUnique({ where: { id: send.id } });
-    if (send.scheduledAt && send.scheduledAt <= new Date())
-      throw new AppError(
-        "The scheduled time passed before preparation finished. Nothing was sent; create a new campaign with a later time.",
-        409,
-      );
-    await sendResendBroadcast(send.broadcastId, send.scheduledAt);
-    if (send.scheduledAt)
-      return db.campaignSend.update({
-        where: { id: send.id },
-        data: { status: "scheduled", leaseUntil: null },
-      });
+    await sendResendBroadcast(send.broadcastId);
     await db.$transaction([
       db.campaignRecipient.updateMany({
         where: { sendId: send.id },
@@ -1267,7 +1284,7 @@ export async function campaignSendStep(id?: string) {
     await db.campaignSend.updateMany({
       where: { id: send.id, leaseUntil: lease },
       data: {
-        status: ["ready", "sending"].includes(send.status)
+        status: ["ready", "waiting", "sending"].includes(send.status)
           ? "review"
           : "failed",
         error: publicError(error).error,

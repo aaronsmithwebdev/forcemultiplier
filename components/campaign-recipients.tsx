@@ -339,7 +339,10 @@ export function CampaignRecipients({ id }: { id: string }) {
   }, [id, load, review?.send]);
 
   useEffect(() => {
-    if (!review?.send || !["scheduled", "queued"].includes(review.send.status))
+    if (
+      !review?.send ||
+      !["waiting", "scheduled", "queued"].includes(review.send.status)
+    )
       return;
     const timer = window.setInterval(
       () => void load().catch((cause) => setError(cause.message)),
@@ -405,7 +408,7 @@ export function CampaignRecipients({ id }: { id: string }) {
         review.serviceNotice
           ? `Send this service notice to ${counts.recipients.toLocaleString()} recipients, including ${(counts.marketingOptOutsIncluded || 0).toLocaleString()} who opted out of marketing? This must contain only essential, non-promotional information and cannot be undone.`
           : schedule
-            ? `Schedule this campaign for ${sendAt.replace("T", " ")} ${timeZone} for ${counts.recipients.toLocaleString()} recipients?`
+            ? `Schedule this campaign for no earlier than ${sendAt.replace("T", " ")} ${timeZone} for ${counts.recipients.toLocaleString()} recipients? It will wait for a completed Salesforce opt-out scan before sending.`
             : `Send this campaign to ${counts.recipients.toLocaleString()} recipients? This cannot be undone.`,
       )
     )
@@ -497,7 +500,7 @@ export function CampaignRecipients({ id }: { id: string }) {
                 ? "Campaign sent"
                 : sendState.status === "canceled"
                   ? "Campaign canceled"
-                  : sendState.status === "scheduled"
+                  : ["waiting", "scheduled"].includes(sendState.status)
                     ? "Campaign scheduled"
                     : sendState.status === "queued"
                       ? "Campaign queued at Resend"
@@ -516,24 +519,27 @@ export function CampaignRecipients({ id }: { id: string }) {
                 ? `${Number(sendState.counts.recipients || 0).toLocaleString()} addresses were submitted to Resend${sendState.finishedAt ? ` on ${date(sendState.finishedAt)}` : ""}.`
                 : sendState.status === "canceled"
                   ? "The campaign was canceled. Emails already sent from a Resend queue cannot be recalled."
-                  : ["scheduled", "queued"].includes(sendState.status)
-                    ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Send time ${date(sendState.scheduledAt)}.`
-                    : sendState.status === "review"
-                      ? review.serviceNotice
-                        ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
-                        : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
-                      : sendState.error ||
-                        (review.serviceNotice
-                          ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
-                          : sendState.scheduledAt
-                            ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
-                            : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
+                  : sendState.status === "waiting"
+                    ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Earliest send ${date(sendState.scheduledAt)}. ${sendState.error || "Submission waits for a completed Salesforce opt-out scan and a final consent check."}`
+                    : ["scheduled", "queued"].includes(sendState.status)
+                      ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Send time ${date(sendState.scheduledAt)}.`
+                      : sendState.status === "review"
+                        ? review.serviceNotice
+                          ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
+                          : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
+                        : sendState.error ||
+                          (review.serviceNotice
+                            ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
+                            : sendState.scheduledAt
+                              ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
+                              : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
             </p>
             {sendState.scheduledAt &&
               [
                 "pending",
                 "importing",
                 "ready",
+                "waiting",
                 "scheduled",
                 "queued",
                 "review",
@@ -776,7 +782,7 @@ export function CampaignRecipients({ id }: { id: string }) {
               </label>
               {schedule && (
                 <label>
-                  Send date and time ({timeZone})
+                  Earliest send date and time ({timeZone})
                   <input
                     type="datetime-local"
                     value={sendAt}

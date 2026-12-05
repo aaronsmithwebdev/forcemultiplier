@@ -34,7 +34,7 @@ export function campaignListStatus(row: CampaignRow) {
     return { label: "Sent", group: "sent", tone: "green" };
   if (row.send.status === "canceled")
     return { label: "Canceled", group: "canceled", tone: "" };
-  if (["scheduled", "queued"].includes(row.send.status))
+  if (["waiting", "scheduled", "queued"].includes(row.send.status))
     return {
       label: row.send.status === "queued" ? "Queued" : "Scheduled",
       group: "active",
@@ -252,8 +252,12 @@ export function Campaigns() {
                         {row.send?.status === "sent" && row.send.finishedAt
                           ? "Sent"
                           : row.send?.scheduledAt &&
-                              ["scheduled", "queued"].includes(row.send.status)
-                            ? "Send time"
+                              ["waiting", "scheduled", "queued"].includes(
+                                row.send.status,
+                              )
+                            ? row.send.status === "waiting"
+                              ? "Earliest send"
+                              : "Send time"
                             : row.send
                               ? "Started"
                               : "Updated"}{" "}
@@ -261,7 +265,7 @@ export function Campaigns() {
                           row.send?.status === "sent" && row.send.finishedAt
                             ? row.send.finishedAt
                             : row.send?.scheduledAt &&
-                                ["scheduled", "queued"].includes(
+                                ["waiting", "scheduled", "queued"].includes(
                                   row.send.status,
                                 )
                               ? row.send.scheduledAt

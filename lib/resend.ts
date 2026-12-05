@@ -192,16 +192,11 @@ export async function createResendBroadcast(input: {
   return data.id as string;
 }
 
-export async function sendResendBroadcast(
-  id: string,
-  scheduledAt?: Date | null,
-) {
+export async function sendResendBroadcast(id: string) {
   return resendRequest(`/broadcasts/${encodeURIComponent(id)}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(
-      scheduledAt ? { scheduled_at: scheduledAt.toISOString() } : {},
-    ),
+    body: "{}",
   });
 }
 

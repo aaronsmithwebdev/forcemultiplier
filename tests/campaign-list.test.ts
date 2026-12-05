@@ -40,6 +40,11 @@ test("campaign list groups drafts, sent campaigns, and sends needing review", ()
     "Scheduled",
   );
   assert.equal(
+    campaignListStatus({ ...draft, send: { ...send, status: "waiting" } })
+      .label,
+    "Scheduled",
+  );
+  assert.equal(
     campaignListStatus({ ...draft, send: { ...send, status: "canceled" } })
       .group,
     "canceled",

@@ -216,27 +216,71 @@ test("a waiting broadcast resumes once consent is fresh and sends exactly once",
   assert.equal(submissions, 1);
 });
 
-test("scheduled broadcast is submitted with an ISO time and can be canceled", async (t) => {
+test("scheduled campaign waits locally, then checks consent and sends once", async (t) => {
   setup(t);
-  const send = sending(t, "ready");
-  const scheduledAt = new Date("2030-12-05T22:00:00Z");
-  Object.assign(send, { scheduledAt });
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date("2030-12-05T22:00:00Z");
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "waiting");
+  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
+  let submissions = 0;
   mock(t, globalThis, "fetch", async (url: string, init: RequestInit) => {
-    const path = new URL(url).pathname;
-    if (path.endsWith("/send"))
-      assert.deepEqual(JSON.parse(String(init.body)), {
-        scheduled_at: scheduledAt.toISOString(),
-      });
-    else if (path.endsWith("/cancel"))
-      assert.equal(path, "/broadcasts/broadcast-1/cancel");
-    else {
-      assert.equal(path, "/broadcasts/broadcast-1");
-      return Response.json({ id: "broadcast-1", status: "scheduled" });
-    }
+    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
+    assert.deepEqual(JSON.parse(String(init.body)), {});
+    submissions++;
     return Response.json({ id: "broadcast-1" });
   });
   await campaignSendStep(send.id);
-  assert.equal(send.status, "scheduled");
+  assert.equal(send.status, "sent");
+  assert.equal(submissions, 1);
+});
+
+test("the cron worker picks a due campaign without a staff request", async (t) => {
+  setup(t);
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
+  mock(t, db.campaignSend, "findFirst", async ({ where }: any) => {
+    assert.equal(where.status, "waiting");
+    return send;
+  });
+  mock(t, globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
+    return Response.json({ id: "broadcast-1" });
+  });
+  await campaignSendStep();
+  assert.equal(send.status, "sent");
+});
+
+test("a Salesforce unsubscribe before the planned send prevents submission", async (t) => {
+  setup(t);
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
+  mock(t, db, "$queryRaw", async () => [{ count: 1n }]);
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "failed");
+  assert.match(send.error!, /suppressed after preparation/);
+});
+
+test("scheduled sending waits for an opt-out scan that covers the planned time", async (t) => {
+  const { sync } = setup(t);
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date(now - 60_000);
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "waiting");
+  assert.match(send.error!, /scan covering the planned send time/);
+  sync.cursor = new Date(now);
+  mock(t, globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
+    return Response.json({ id: "broadcast-1" });
+  });
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "sent");
+});
+
+test("waiting campaign can be canceled without contacting Resend", async (t) => {
+  setup(t);
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date("2030-12-05T22:00:00Z");
   await cancelCampaignSend(send.campaignId);
   assert.equal(send.status, "canceled");
 });
