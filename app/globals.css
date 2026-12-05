@@ -1051,6 +1051,36 @@ summary {
   padding: 16px 26px;
   border-top: 1px solid var(--line);
 }
+.campaign-snapshot-review {
+  border-top: 1px solid var(--line);
+  padding: 18px 26px;
+}
+.campaign-snapshot-review p,
+.campaign-snapshot-review small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.campaign-snapshot-review ul {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0;
+  padding-left: 18px;
+}
+.campaign-snapshot-review li span {
+  margin-right: 8px;
+}
+.campaign-refresh-option {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.campaign-refresh-option small {
+  color: var(--muted);
+  display: block;
+  font-size: 12px;
+  margin-top: 5px;
+}
 .campaign-send-schedule label {
   display: inline-flex;
   align-items: center;

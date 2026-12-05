@@ -591,6 +591,8 @@ model CampaignSend {
   importId           String?
   broadcastId        String?             @unique
   scheduledAt        DateTime?
+  refreshBeforeSend  Boolean             @default(false)
+  refreshRunIds      String[]            @default([])
   leaseUntil         DateTime?
   error              String?
   createdBy          String
@@ -631,6 +633,7 @@ model WorkspaceSettings {
   id                         String    @id @default("workspace")
   timeZone                   String    @default("Australia/Sydney")
   resendContactRetentionDays Int       @default(90)
+  audienceFreshnessDays       Int       @default(3)
   resendCleanupLeaseUntil    DateTime?
   resendCleanupNextRunAt     DateTime?
   resendCleanupLastRunAt     DateTime?

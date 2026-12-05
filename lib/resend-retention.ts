@@ -43,6 +43,7 @@ export async function resendRetentionState() {
     logoUrl: row.logoUrl,
     timeZone: row.timeZone,
     retentionDays: row.resendContactRetentionDays,
+    audienceFreshnessDays: row.audienceFreshnessDays,
     lastRunAt: row.resendCleanupLastRunAt,
     lastDeleted: row.resendCleanupLastDeleted,
     error: row.resendCleanupError,
@@ -53,6 +54,7 @@ export async function resendRetentionState() {
 export async function saveWorkspaceSettings(
   retentionDays: number,
   timeZone: string,
+  audienceFreshnessDays: number,
   businessName?: string | null,
   logoUrl?: string | null,
 ) {
@@ -61,6 +63,7 @@ export async function saveWorkspaceSettings(
     where: { id: SETTINGS_ID },
     data: {
       timeZone,
+      audienceFreshnessDays,
       businessName,
       logoUrl,
       ...(current.resendContactRetentionDays === retentionDays
@@ -84,7 +87,7 @@ async function candidates(cutoff: Date) {
         max(CASE WHEN s."importId" IS NOT NULL
           THEN s."updatedAt" END) AS "lastImportedAt",
         max(r."providerContactDeletedAt") AS "lastDeletedAt",
-        bool_or(s.status IN ('pending', 'importing', 'ready')) AS active
+        bool_or(s.status IN ('refreshing', 'pending', 'importing', 'ready', 'waiting')) AS active
       FROM "forcemultiplier"."CampaignRecipient" r
       JOIN "forcemultiplier"."CampaignSend" s ON s.id = r."sendId"
       GROUP BY lower(r.email)

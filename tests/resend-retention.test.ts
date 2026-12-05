@@ -4,6 +4,7 @@ import { db } from "../lib/db";
 import {
   resendRetentionCutoff,
   runResendContactCleanup,
+  saveWorkspaceSettings,
 } from "../lib/resend-retention";
 
 function mockMethod(t: any, target: any, name: string, fn: any) {
@@ -22,6 +23,23 @@ test("Resend retention uses exact calendar-day milliseconds", () => {
     ).toISOString(),
     "2026-06-29T03:00:00.000Z",
   );
+});
+
+test("workspace settings persist the audience freshness limit", async (t) => {
+  const settings: any = {
+    businessName: null,
+    logoUrl: null,
+    timeZone: "Australia/Sydney",
+    audienceFreshnessDays: 3,
+    resendContactRetentionDays: 90,
+    resendCleanupLastDeleted: 0,
+  };
+  mockMethod(t, db.workspaceSettings, "upsert", async () => settings);
+  mockMethod(t, db.workspaceSettings, "update", async ({ data }: any) =>
+    Object.assign(settings, data),
+  );
+  const saved = await saveWorkspaceSettings(90, "Australia/Sydney", 7);
+  assert.equal(saved.audienceFreshnessDays, 7);
 });
 
 test("cleanup preserves an unsubscribe before deleting the Resend contact", async (t) => {

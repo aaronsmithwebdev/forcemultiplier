@@ -612,6 +612,7 @@ async function handle(
           .extend({
             archiveReviewed: z.boolean().optional(),
             sendAt: z.string().optional(),
+            refreshBeforeSend: z.boolean().optional(),
           })
           .parse(await body(request, 1_500_000));
         let scheduledAt: Date | null = null;
@@ -636,6 +637,7 @@ async function handle(
             user.id,
             data.archiveReviewed,
             scheduledAt,
+            data.refreshBeforeSend,
           ),
           201,
         );
@@ -870,6 +872,7 @@ async function handle(
             .nullable()
             .optional(),
           retentionDays: z.number().int().min(1).max(3650),
+          audienceFreshnessDays: z.number().int().min(1).max(365),
           timeZone: z.enum(timeZones),
         })
         .parse(await body(request));
@@ -877,6 +880,7 @@ async function handle(
         await saveWorkspaceSettings(
           data.retentionDays,
           data.timeZone,
+          data.audienceFreshnessDays,
           data.businessName,
           data.logoUrl,
         ),

@@ -8,6 +8,7 @@ import { AppError, publicError } from "./errors";
 import { renderCampaignHtml } from "./campaign-email";
 import { normalizeFooterContent } from "./email-footers";
 import { marketingConsentReadiness } from "./consent-readiness";
+import { startPull } from "./audiences";
 import { preferenceUrl, validatePreferenceCategories } from "./preferences";
 import {
   resendStatus,
@@ -193,7 +194,7 @@ async function resolveRuns(ids: string[], label: string) {
       id: true,
       runs: {
         where: { status: "completed" },
-        orderBy: { createdAt: "desc" },
+        orderBy: { finishedAt: "desc" },
         take: 1,
         select: { id: true },
       },
@@ -575,54 +576,60 @@ export async function previewCampaignRecipients(
 }
 
 export async function campaignAudienceOptions(campaignId: string) {
-  const [campaign, audiences, preferenceCategories] = await Promise.all([
-    db.campaign.findUnique({
-      where: { id: campaignId },
-      select: {
-        audienceIds: true,
-        sourceArchiveId: true,
-        serviceNotice: true,
-        exclusionAudienceIds: true,
-        manualExclusions: true,
-        exclusionRules: true,
-        preferenceCategoryId: true,
-        preferenceExclusionIds: true,
-        send: {
-          select: {
-            id: true,
-            status: true,
-            counts: true,
-            error: true,
-            scheduledAt: true,
-            finishedAt: true,
+  const [campaign, audiences, preferenceCategories, settings] =
+    await Promise.all([
+      db.campaign.findUnique({
+        where: { id: campaignId },
+        select: {
+          audienceIds: true,
+          sourceArchiveId: true,
+          serviceNotice: true,
+          exclusionAudienceIds: true,
+          manualExclusions: true,
+          exclusionRules: true,
+          preferenceCategoryId: true,
+          preferenceExclusionIds: true,
+          send: {
+            select: {
+              id: true,
+              status: true,
+              counts: true,
+              error: true,
+              scheduledAt: true,
+              finishedAt: true,
+            },
           },
         },
-      },
-    }),
-    db.audience.findMany({
-      orderBy: { name: "asc" },
-      select: {
-        id: true,
-        name: true,
-        fields: true,
-        exclusionAudienceIds: true,
-        runs: {
-          where: { status: "completed" },
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: { id: true, processed: true, finishedAt: true },
+      }),
+      db.audience.findMany({
+        orderBy: { name: "asc" },
+        select: {
+          id: true,
+          name: true,
+          fields: true,
+          exclusionAudienceIds: true,
+          runs: {
+            where: { status: "completed" },
+            orderBy: { finishedAt: "desc" },
+            take: 1,
+            select: { id: true, processed: true, finishedAt: true },
+          },
         },
-      },
-    }),
-    db.preferenceCategory.findMany({
-      orderBy: { title: "asc" },
-      select: { id: true, title: true },
-    }),
-  ]);
+      }),
+      db.preferenceCategory.findMany({
+        orderBy: { title: "asc" },
+        select: { id: true, title: true },
+      }),
+      db.workspaceSettings.findUnique({
+        where: { id: "workspace" },
+        select: { audienceFreshnessDays: true },
+      }),
+    ]);
   if (!campaign) throw new AppError("Campaign not found.", 404);
   return {
     ...campaign,
     preferenceCategories,
+    audienceFreshnessDays: settings?.audienceFreshnessDays ?? 3,
     consent: campaign.serviceNotice ? null : await marketingConsentReadiness(),
     audiences: audiences.map((audience) => ({
       id: audience.id,
@@ -686,6 +693,7 @@ export async function startCampaignSend(
   userId: string,
   archiveReviewed = false,
   scheduledAt: Date | null = null,
+  refreshBeforeSend = false,
 ) {
   const campaign = await db.campaign.findUnique({
     where: { id: campaignId },
@@ -755,6 +763,7 @@ export async function startCampaignSend(
     return await db.campaignSend.create({
       data: {
         campaignId,
+        status: "refreshing",
         content: campaign.content as Prisma.InputJsonValue,
         subject: campaign.subject,
         fromName: campaign.fromName,
@@ -776,6 +785,7 @@ export async function startCampaignSend(
         exclusionRules: campaign.exclusionRules as Prisma.InputJsonValue,
         createdBy: userId,
         scheduledAt,
+        refreshBeforeSend,
       },
     });
   } catch (error) {
@@ -803,6 +813,7 @@ export async function cancelCampaignSend(campaignId: string) {
     !send.scheduledAt ||
     ![
       "pending",
+      "refreshing",
       "importing",
       "ready",
       "waiting",
@@ -834,7 +845,9 @@ export async function cancelCampaignSend(campaignId: string) {
     const changed = await db.campaignSend.updateMany({
       where: {
         id: send.id,
-        status: { in: ["pending", "importing", "ready", "waiting"] },
+        status: {
+          in: ["refreshing", "pending", "importing", "ready", "waiting"],
+        },
         OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
       },
       data: { status: "canceled", finishedAt: new Date() },
@@ -947,6 +960,21 @@ export async function campaignSendStep(id?: string) {
       })) ??
       (await db.campaignSend.findFirst({
         where: {
+          status: "refreshing",
+          AND: [
+            {
+              OR: [
+                { scheduledAt: null },
+                { scheduledAt: { lte: new Date(Date.now() + 3 * 3_600_000) } },
+              ],
+            },
+            { OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }] },
+          ],
+        },
+        orderBy: { createdAt: "asc" },
+      })) ??
+      (await db.campaignSend.findFirst({
+        where: {
           status: { in: active },
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
         },
@@ -998,7 +1026,11 @@ export async function campaignSendStep(id?: string) {
   }
   if (
     !send ||
-    (!active.includes(send.status) && send.status !== "waiting") ||
+    (!active.includes(send.status) &&
+      !["waiting", "refreshing"].includes(send.status)) ||
+    (send.status === "refreshing" &&
+      send.scheduledAt &&
+      send.scheduledAt.getTime() - Date.now() > 3 * 3_600_000) ||
     (send.status === "waiting" &&
       (!send.scheduledAt || send.scheduledAt > new Date()))
   )
@@ -1007,7 +1039,7 @@ export async function campaignSendStep(id?: string) {
   const acquired = await db.campaignSend.updateMany({
     where: {
       id: send.id,
-      status: { in: [...active, "waiting"] },
+      status: { in: [...active, "waiting", "refreshing"] },
       OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
     },
     data: { leaseUntil: lease, error: null },
@@ -1047,10 +1079,107 @@ export async function campaignSendStep(id?: string) {
   try {
     if (
       !send.serviceNotice &&
-      !["ready", "waiting"].includes(send.status) &&
+      !["ready", "waiting", "refreshing"].includes(send.status) &&
       (await waitForConsent())
     )
       return db.campaignSend.findUnique({ where: { id: send.id } });
+    if (send.status === "refreshing") {
+      const selected = await campaignRuns(
+        send.includeAudienceIds,
+        send.excludeAudienceIds,
+      );
+      const audienceIds = [
+        ...new Set([...selected.audienceIds, ...selected.exclusionAudienceIds]),
+      ];
+      const [settings, latestRuns, refreshRuns] = await Promise.all([
+        db.workspaceSettings.findUnique({
+          where: { id: "workspace" },
+          select: { audienceFreshnessDays: true },
+        }),
+        db.pullRun.findMany({
+          where: {
+            id: { in: [...selected.includeRunIds, ...selected.excludeRunIds] },
+          },
+          select: { id: true, audienceId: true, finishedAt: true },
+        }),
+        db.pullRun.findMany({
+          where: { id: { in: send.refreshRunIds } },
+          select: { id: true, audienceId: true, status: true, error: true },
+        }),
+      ]);
+      const cutoff =
+        (send.scheduledAt ?? new Date()).getTime() -
+        (settings?.audienceFreshnessDays ?? 3) * 86_400_000;
+      let pulling = false;
+      for (const audienceId of audienceIds) {
+        const requested = refreshRuns.find(
+          (run) => run.audienceId === audienceId,
+        );
+        if (requested) {
+          if (requested.status === "paused")
+            throw new AppError(
+              `Audience refresh stopped: ${requested.error || "resume the pull and try again"}.`,
+              409,
+            );
+          if (requested.status !== "completed") pulling = true;
+          continue;
+        }
+        const latest = latestRuns.find((run) => run.audienceId === audienceId);
+        if (
+          send.refreshBeforeSend ||
+          !latest?.finishedAt ||
+          latest.finishedAt.getTime() < cutoff
+        ) {
+          if (!process.env.CRON_SECRET)
+            throw new AppError(
+              "Configure the scheduled worker before refreshing campaign audiences.",
+              503,
+            );
+          const run = await startPull(audienceId, true);
+          await db.campaignSend.updateMany({
+            where: { id: send.id, leaseUntil: lease },
+            data: {
+              refreshRunIds: { push: run.id },
+              error:
+                "Refreshing selected audiences from their sources before sending.",
+              leaseUntil: null,
+            },
+          });
+          return db.campaignSend.findUnique({ where: { id: send.id } });
+        }
+      }
+      if (pulling) {
+        await db.campaignSend.updateMany({
+          where: { id: send.id, leaseUntil: lease },
+          data: {
+            error:
+              "Refreshing selected audiences from their sources before sending.",
+            leaseUntil: new Date(Date.now() + 60_000),
+          },
+        });
+        return db.campaignSend.findUnique({ where: { id: send.id } });
+      }
+      const latest = await campaignRuns(
+        send.includeAudienceIds,
+        send.excludeAudienceIds,
+      );
+      await validateExclusionRules(
+        send.exclusionRules as unknown as QueryGroup,
+        latest.includeRunIds,
+      );
+      await db.campaignSend.updateMany({
+        where: { id: send.id, leaseUntil: lease, status: "refreshing" },
+        data: {
+          includeRunIds: latest.includeRunIds,
+          excludeRunIds: latest.excludeRunIds,
+          excludeAudienceIds: latest.exclusionAudienceIds,
+          status: "pending",
+          error: null,
+          leaseUntil: null,
+        },
+      });
+      return db.campaignSend.findUnique({ where: { id: send.id } });
+    }
     if (send.status === "pending") {
       const rows = await recipientRows(
         send.includeRunIds,
@@ -1264,6 +1393,35 @@ export async function campaignSendStep(id?: string) {
     }
     if (await waitForConsent())
       return db.campaignSend.findUnique({ where: { id: send.id } });
+    const runIds = [...new Set([...send.includeRunIds, ...send.excludeRunIds])];
+    const [settings, runs] = await Promise.all([
+      db.workspaceSettings.findUnique({
+        where: { id: "workspace" },
+        select: { audienceFreshnessDays: true },
+      }),
+      db.pullRun.findMany({
+        where: { id: { in: runIds } },
+        select: { id: true, finishedAt: true },
+      }),
+    ]);
+    const cutoff =
+      Date.now() - (settings?.audienceFreshnessDays ?? 3) * 86_400_000;
+    if (
+      runs.length !== runIds.length ||
+      runs.some((run) => !run.finishedAt || run.finishedAt.getTime() < cutoff)
+    ) {
+      await db.campaignSend.updateMany({
+        where: { id: send.id, leaseUntil: lease },
+        data: {
+          status: "failed",
+          error:
+            "Audience snapshots became stale before submission. Nothing was sent; create a new campaign to rebuild recipients.",
+          leaseUntil: null,
+          finishedAt: new Date(),
+        },
+      });
+      return db.campaignSend.findUnique({ where: { id: send.id } });
+    }
     await sendResendBroadcast(send.broadcastId);
     await db.$transaction([
       db.campaignRecipient.updateMany({

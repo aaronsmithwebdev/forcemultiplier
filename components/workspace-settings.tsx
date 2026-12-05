@@ -12,6 +12,7 @@ type Settings = {
   logoUrl: string | null;
   timeZone: string;
   retentionDays: number;
+  audienceFreshnessDays: number;
   lastRunAt?: string;
   lastDeleted: number;
   error?: string;
@@ -27,6 +28,7 @@ export function WorkspaceSettings() {
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [timeZone, setTimeZone] = useState("Australia/Sydney");
   const [retentionDays, setRetentionDays] = useState("90");
+  const [audienceFreshnessDays, setAudienceFreshnessDays] = useState("3");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -39,6 +41,7 @@ export function WorkspaceSettings() {
         setLogoUrl(value.logoUrl);
         setTimeZone(value.timeZone);
         setRetentionDays(String(value.retentionDays));
+        setAudienceFreshnessDays(String(value.audienceFreshnessDays));
       })
       .catch((cause) => setError(cause.message));
   }, []);
@@ -52,6 +55,7 @@ export function WorkspaceSettings() {
         businessName: businessName.trim() || null,
         logoUrl,
         retentionDays: Number(retentionDays),
+        audienceFreshnessDays: Number(audienceFreshnessDays),
         timeZone,
       });
       setSettings(value);
@@ -59,6 +63,7 @@ export function WorkspaceSettings() {
       setCurrentTimeZone(value.timeZone);
       router.refresh();
       setRetentionDays(String(value.retentionDays));
+      setAudienceFreshnessDays(String(value.audienceFreshnessDays));
       setMessage("Settings saved.");
     } catch (cause) {
       setError((cause as Error).message);
@@ -80,7 +85,8 @@ export function WorkspaceSettings() {
             <div>
               <h2>Workspace settings</h2>
               <p>
-                Manage subscriber branding, time zone and contact retention.
+                Manage subscriber branding, time zone, audience freshness and
+                contact retention.
               </p>
             </div>
             <span className="row-icon">
@@ -152,7 +158,7 @@ export function WorkspaceSettings() {
               )}
             </div>
             <label>
-              Display time zone
+              Workspace time zone
               <select
                 value={timeZone}
                 onChange={(event) => {
@@ -168,6 +174,24 @@ export function WorkspaceSettings() {
               </select>
               <small>
                 Sydney time adjusts automatically for daylight saving.
+              </small>
+            </label>
+            <label>
+              Refresh audiences older than
+              <input
+                type="number"
+                min={1}
+                max={365}
+                required
+                value={audienceFreshnessDays}
+                onChange={(event) => {
+                  setAudienceFreshnessDays(event.target.value);
+                  setMessage("");
+                }}
+              />
+              <small>
+                Days. Campaigns refresh stale selected audiences from their
+                source before sending.
               </small>
             </label>
             <label>
@@ -204,7 +228,9 @@ export function WorkspaceSettings() {
             ) : null}
           </div>
           <div className="settings-actions">
-            <small>Retention range: 1–3,650 days.</small>
+            <small>
+              Audience freshness: 1–365 days. Retention: 1–3,650 days.
+            </small>
             <Button busy={busy} onClick={() => void save()}>
               Save settings
             </Button>

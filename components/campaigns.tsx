@@ -34,6 +34,8 @@ export function campaignListStatus(row: CampaignRow) {
     return { label: "Sent", group: "sent", tone: "green" };
   if (row.send.status === "canceled")
     return { label: "Canceled", group: "canceled", tone: "" };
+  if (row.send.status === "refreshing" && row.send.scheduledAt)
+    return { label: "Scheduled", group: "active", tone: "amber" };
   if (["waiting", "scheduled", "queued"].includes(row.send.status))
     return {
       label: row.send.status === "queued" ? "Queued" : "Scheduled",
@@ -252,9 +254,12 @@ export function Campaigns() {
                         {row.send?.status === "sent" && row.send.finishedAt
                           ? "Sent"
                           : row.send?.scheduledAt &&
-                              ["waiting", "scheduled", "queued"].includes(
-                                row.send.status,
-                              )
+                              [
+                                "refreshing",
+                                "waiting",
+                                "scheduled",
+                                "queued",
+                              ].includes(row.send.status)
                             ? row.send.status === "waiting"
                               ? "Earliest send"
                               : "Send time"
@@ -265,9 +270,12 @@ export function Campaigns() {
                           row.send?.status === "sent" && row.send.finishedAt
                             ? row.send.finishedAt
                             : row.send?.scheduledAt &&
-                                ["waiting", "scheduled", "queued"].includes(
-                                  row.send.status,
-                                )
+                                [
+                                  "refreshing",
+                                  "waiting",
+                                  "scheduled",
+                                  "queued",
+                                ].includes(row.send.status)
                               ? row.send.scheduledAt
                               : row.send?.createdAt || row.updatedAt,
                         )}

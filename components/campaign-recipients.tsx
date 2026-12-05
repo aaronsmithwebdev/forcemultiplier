@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { QueryGroup } from "../lib/query-builder";
+import { scheduledLocalTime } from "../lib/time-zone";
 import { api, Button, Loading, Notice } from "./common";
 import { useDate, useTimeZone } from "./time-zone";
 import { ContactQueryBuilder } from "./query-builder";
@@ -55,10 +56,17 @@ type Review = {
   preferenceCategories: { id: string; title: string }[];
   audiences: Audience[];
   send: SendState | null;
+  audienceFreshnessDays: number;
 };
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const working = new Set(["pending", "importing", "ready", "sending"]);
+const working = new Set([
+  "refreshing",
+  "pending",
+  "importing",
+  "ready",
+  "sending",
+]);
 const emptyRules: QueryGroup = { conjunction: "AND", items: [] };
 
 function parseEmails(value: string) {
@@ -217,6 +225,7 @@ export function CampaignRecipients({ id }: { id: string }) {
   const [sending, setSending] = useState(false);
   const [schedule, setSchedule] = useState(false);
   const [sendAt, setSendAt] = useState("");
+  const [refreshBeforeSend, setRefreshBeforeSend] = useState(false);
   const [archiveReviewed, setArchiveReviewed] = useState(false);
   const [error, setError] = useState("");
 
@@ -270,6 +279,14 @@ export function CampaignRecipients({ id }: { id: string }) {
   }, [included, review?.audiences]);
   const rulesKey = JSON.stringify(rules);
   const locked = !!review?.send;
+  let freshnessTime = Date.now();
+  if (schedule && sendAt) {
+    try {
+      freshnessTime = scheduledLocalTime(sendAt, timeZone).getTime();
+    } catch {
+      // The send form validates incomplete or invalid local times on submit.
+    }
+  }
 
   useEffect(() => {
     if (
@@ -323,6 +340,13 @@ export function CampaignRecipients({ id }: { id: string }) {
 
   useEffect(() => {
     if (!review?.send || !working.has(review.send.status)) return;
+    if (review.send.status === "refreshing" && review.send.error) return;
+    if (
+      review.send.status === "refreshing" &&
+      review.send.scheduledAt &&
+      new Date(review.send.scheduledAt).getTime() - Date.now() > 3 * 3_600_000
+    )
+      return;
     const timer = window.setTimeout(async () => {
       try {
         await api(`campaigns/${id}/send/step`, "POST");
@@ -341,7 +365,9 @@ export function CampaignRecipients({ id }: { id: string }) {
   useEffect(() => {
     if (
       !review?.send ||
-      !["waiting", "scheduled", "queued"].includes(review.send.status)
+      !["refreshing", "waiting", "scheduled", "queued"].includes(
+        review.send.status,
+      )
     )
       return;
     const timer = window.setInterval(
@@ -424,6 +450,7 @@ export function CampaignRecipients({ id }: { id: string }) {
         preferenceCategoryId,
         preferenceExclusionIds,
         archiveReviewed,
+        refreshBeforeSend,
         ...(schedule ? { sendAt } : {}),
       });
       await load();
@@ -460,6 +487,13 @@ export function CampaignRecipients({ id }: { id: string }) {
       </section>
     );
   const sendState = review.send;
+  const selectedSnapshots = [
+    ...new Set([...included, ...excluded, ...inheritedExclusions]),
+  ]
+    .map((audienceId) =>
+      review.audiences.find((audience) => audience.id === audienceId),
+    )
+    .filter((audience): audience is Audience => Boolean(audience));
   return (
     <section
       className="card campaign-recipients"
@@ -504,15 +538,17 @@ export function CampaignRecipients({ id }: { id: string }) {
                     ? "Campaign scheduled"
                     : sendState.status === "queued"
                       ? "Campaign queued at Resend"
-                      : sendState.status === "review"
-                        ? "Send status needs review"
-                        : sendState.status === "failed"
-                          ? "Send stopped safely"
-                          : sendState.error?.startsWith(
-                                "Waiting for consent checks:",
-                              )
-                            ? "Waiting for consent checks"
-                            : "Preparing and sending…"}
+                      : sendState.status === "refreshing"
+                        ? "Checking audience freshness"
+                        : sendState.status === "review"
+                          ? "Send status needs review"
+                          : sendState.status === "failed"
+                            ? "Send stopped safely"
+                            : sendState.error?.startsWith(
+                                  "Waiting for consent checks:",
+                                )
+                              ? "Waiting for consent checks"
+                              : "Preparing and sending…"}
             </strong>
             <p>
               {sendState.status === "sent"
@@ -528,15 +564,20 @@ export function CampaignRecipients({ id }: { id: string }) {
                           ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
                           : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
                         : sendState.error ||
-                          (review.serviceNotice
-                            ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
-                            : sendState.scheduledAt
-                              ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
-                              : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
+                          (sendState.status === "refreshing"
+                            ? sendState.scheduledAt
+                              ? `Audience freshness will be checked around ${date(new Date(new Date(sendState.scheduledAt).getTime() - 3 * 3_600_000))}, or sooner if the send is less than 3 hours away.`
+                              : "Selected audiences will be refreshed from their sources when required before recipients are frozen."
+                            : review.serviceNotice
+                              ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
+                              : sendState.scheduledAt
+                                ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
+                                : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
             </p>
             {sendState.scheduledAt &&
               [
                 "pending",
+                "refreshing",
                 "importing",
                 "ready",
                 "waiting",
@@ -645,6 +686,32 @@ export function CampaignRecipients({ id }: { id: string }) {
                   Only subscribers opted in to the selected category are
                   eligible.
                 </small>
+              </label>
+            </div>
+            <div className="campaign-refresh-option">
+              <div>
+                <strong>
+                  Refresh selected audiences from source before sending
+                </strong>
+                <small>
+                  Audiences older than {review.audienceFreshnessDays} day
+                  {review.audienceFreshnessDays === 1 ? "" : "s"} refresh
+                  automatically. Turn this on for time-sensitive campaigns.
+                  Scheduled refreshes start up to 3 hours before the earliest
+                  send.
+                </small>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Refresh selected audiences from source before sending"
+                  checked={refreshBeforeSend}
+                  onChange={(event) =>
+                    setRefreshBeforeSend(event.target.checked)
+                  }
+                />
+                <span aria-hidden="true" />
               </label>
             </div>
           </div>
@@ -769,6 +836,47 @@ export function CampaignRecipients({ id }: { id: string }) {
               checked its links, images, merge tags, footer and text, and sent
               myself a test.
             </label>
+          )}
+          {!!selectedSnapshots.length && (
+            <div className="campaign-snapshot-review">
+              <strong>Final audience review</strong>
+              <p>
+                Counts above use the latest completed snapshots shown here.
+                Final recipients may change after a refresh. Scheduled sends use
+                the freshness limit at their planned send time.
+              </p>
+              <ul>
+                {selectedSnapshots.map((audience) => {
+                  const finishedAt = audience.snapshot?.finishedAt;
+                  const ageDays = finishedAt
+                    ? Math.floor(
+                        (Date.now() - new Date(finishedAt).getTime()) /
+                          86_400_000,
+                      )
+                    : null;
+                  const stale =
+                    !finishedAt ||
+                    freshnessTime - new Date(finishedAt).getTime() >
+                      review.audienceFreshnessDays * 86_400_000;
+                  return (
+                    <li key={audience.id}>
+                      <span>{audience.name}</span>
+                      <small>
+                        {included.includes(audience.id)
+                          ? "Send audience"
+                          : "Exclusion audience"}{" "}
+                        ·{" "}
+                        {finishedAt
+                          ? `${ageDays! < 1 ? "Less than a day" : `${ageDays} day${ageDays === 1 ? "" : "s"}`} old · ${date(finishedAt)}`
+                          : "No completed snapshot"}
+                        {(stale || refreshBeforeSend) &&
+                          " · Will refresh before sending"}
+                      </small>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
           {!review.serviceNotice && (
             <div className="campaign-send-schedule">

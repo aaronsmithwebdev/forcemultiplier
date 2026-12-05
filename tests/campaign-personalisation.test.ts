@@ -249,6 +249,7 @@ test("a send freezes inherited email exclusions with the selected exclusions", a
     return data;
   });
   await startCampaignSend("campaign-1", "user-1");
+  assert.equal(saved.status, "refreshing");
   assert.deepEqual(saved.excludeAudienceIds, [
     "selected",
     "inherited",

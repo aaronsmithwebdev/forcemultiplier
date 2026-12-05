@@ -196,12 +196,17 @@ export async function startPull(id: string, background = false) {
     where: { audienceId: id, status: { in: ["pending", "running", "paused"] } },
   });
   if (existing)
-    return background && existing.background && existing.status === "paused"
+    return background && existing.status !== "paused" && !existing.background
       ? db.pullRun.update({
           where: { id: existing.id },
-          data: { status: "pending", error: null, pauseRequested: false },
+          data: { background: true },
         })
-      : existing;
+      : background && existing.background && existing.status === "paused"
+        ? db.pullRun.update({
+            where: { id: existing.id },
+            data: { status: "pending", error: null, pauseRequested: false },
+          })
+        : existing;
   let query = audience.query;
   if (audience.sourceType === "funraisin") {
     parseFunraisinAudience(query);
@@ -243,7 +248,13 @@ export async function startPull(id: string, background = false) {
           status: { in: ["pending", "running", "paused"] },
         },
       });
-      if (run) return run;
+      if (run)
+        return background && run.status !== "paused" && !run.background
+          ? db.pullRun.update({
+              where: { id: run.id },
+              data: { background: true },
+            })
+          : run;
     }
     throw error;
   }

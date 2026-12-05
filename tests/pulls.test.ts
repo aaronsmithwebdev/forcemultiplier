@@ -3,7 +3,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../lib/db";
 import { encrypt } from "../lib/security";
-import { pullStep, runBackgroundPulls } from "../lib/audiences";
+import { pullStep, runBackgroundPulls, startPull } from "../lib/audiences";
+
+test("campaign refresh lets the background worker finish an existing manual pull", async (t) => {
+  const run = { id: "run-1", status: "running", background: false };
+  mockMethod(t, db.audience, "findUnique", async () => ({
+    id: "audience",
+    orgId: "org",
+  }));
+  mockMethod(t, db.connection, "findUnique", async () => ({
+    externalId: "org",
+    tokens: "connected",
+  }));
+  mockMethod(t, db.pullRun, "findFirst", async () => run);
+  mockMethod(t, db.pullRun, "update", async ({ data }: any) =>
+    Object.assign(run, data),
+  );
+  await startPull("audience", true);
+  assert.equal(run.background, true);
+});
 import { audienceContactQuery } from "../lib/salesforce";
 import { retryablePullError } from "../lib/errors";
 process.env.APP_ENCRYPTION_KEY = "a".repeat(64);

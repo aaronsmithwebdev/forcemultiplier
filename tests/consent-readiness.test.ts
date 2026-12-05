@@ -46,10 +46,14 @@ function setup(t: TestContext) {
   ];
   mock(t, db.salesforceSuppressionSync, "findUnique", async () => sync);
   mock(t, db.connection, "findUnique", async () => account);
+  mock(t, db.workspaceSettings, "findUnique", async () => ({
+    audienceFreshnessDays: 3,
+  }));
   mock(t, db.pullRun, "findMany", async ({ select }: any) => {
     assert.equal(select.members, undefined);
-    assert.equal(select.finishedAt, undefined);
-    return runs;
+    return select.finishedAt
+      ? [{ id: "run-1", finishedAt: new Date(now - 3_600_000) }]
+      : runs;
   });
   return { sync, account, runs };
 }
@@ -155,6 +159,10 @@ function sending(t: TestContext, status: string, serviceNotice = false) {
     serviceNotice,
     includeRunIds: ["run-1"],
     excludeRunIds: [],
+    includeAudienceIds: ["audience-1"],
+    excludeAudienceIds: [],
+    refreshRunIds: [] as string[],
+    refreshBeforeSend: false,
     manualExclusions: [],
     exclusionRules: { conjunction: "AND", items: [] },
     broadcastId: "broadcast-1",
@@ -184,6 +192,92 @@ function sending(t: TestContext, status: string, serviceNotice = false) {
   mock(t, db.campaign, "update", async () => ({}));
   return send;
 }
+
+for (const { label, force, ageHours, scheduled } of [
+  { label: "stale", force: false, ageHours: 96, scheduled: false },
+  { label: "forced", force: true, ageHours: 24, scheduled: false },
+  {
+    label: "due-to-expire scheduled",
+    force: false,
+    ageHours: 73,
+    scheduled: true,
+  },
+]) {
+  test(`${label} audience refresh finishes before recipient selection`, async (t) => {
+    setup(t);
+    const send = sending(t, "refreshing");
+    send.refreshBeforeSend = force;
+    const target = scheduled ? new Date(now + 2 * 3_600_000) : new Date();
+    if (scheduled) send.scheduledAt = target;
+    let completed = false;
+    mock(t, db.audience, "findMany", async () => [
+      {
+        id: "audience-1",
+        exclusionAudienceIds: [],
+        runs: [{ id: completed ? "run-2" : "run-1" }],
+      },
+    ]);
+    mock(t, db.audience, "findUnique", async () => ({
+      id: "audience-1",
+      orgId: "org-1",
+      sourceType: "import",
+      query: "import",
+      fields: [],
+      manualVersion: 0,
+    }));
+    mock(t, db.workspaceSettings, "findUnique", async () => ({
+      audienceFreshnessDays: 3,
+    }));
+    mock(t, db.pullRun, "findMany", async ({ select }: any) =>
+      select.finishedAt
+        ? [
+            {
+              id: completed ? "run-2" : "run-1",
+              audienceId: "audience-1",
+              finishedAt: new Date(target.getTime() - ageHours * 3_600_000),
+            },
+          ]
+        : select.status
+          ? completed
+            ? [
+                {
+                  id: "run-2",
+                  audienceId: "audience-1",
+                  status: "completed",
+                  error: null,
+                },
+              ]
+            : []
+          : [{ fields: [] }],
+    );
+    mock(t, db.pullRun, "findFirst", async () => null);
+    mock(t, db.pullRun, "create", async () => ({ id: "run-2" }));
+    mock(t, db.campaignSend, "updateMany", async ({ data }: any) => {
+      if (data.refreshRunIds?.push) {
+        send.refreshRunIds.push(data.refreshRunIds.push);
+        const { refreshRunIds, ...rest } = data;
+        Object.assign(send, rest);
+      } else Object.assign(send, data);
+      return { count: 1 };
+    });
+    await campaignSendStep(send.id);
+    assert.equal(send.status, "refreshing");
+    assert.deepEqual(send.refreshRunIds, ["run-2"]);
+    completed = true;
+    await campaignSendStep(send.id);
+    assert.equal(send.status, "pending");
+    assert.deepEqual(send.includeRunIds, ["run-2"]);
+  });
+}
+
+test("scheduled audience refresh waits until three hours before sending", async (t) => {
+  setup(t);
+  const send = sending(t, "refreshing");
+  send.scheduledAt = new Date(now + 4 * 3_600_000);
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "refreshing");
+  assert.equal(send.leaseUntil, null);
+});
 
 for (const stage of ["pending", "importing", "ready"]) {
   test(`${stage} campaign waits without provider work and retains its stage`, async (t) => {
@@ -275,6 +369,26 @@ test("scheduled sending waits for an opt-out scan that covers the planned time",
   });
   await campaignSendStep(send.id);
   assert.equal(send.status, "sent");
+});
+
+test("a delayed scheduled campaign stops if its audience snapshot expires", async (t) => {
+  setup(t);
+  const send = sending(t, "waiting");
+  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
+  mock(t, db.pullRun, "findMany", async ({ select }: any) =>
+    select.finishedAt
+      ? [{ id: "run-1", finishedAt: new Date(now - 4 * 86_400_000) }]
+      : [
+          {
+            orgId: "org-1",
+            status: "completed",
+            audience: { sourceType: "soql" },
+          },
+        ],
+  );
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "failed");
+  assert.match(send.error!, /snapshots became stale/);
 });
 
 test("waiting campaign can be canceled without contacting Resend", async (t) => {
