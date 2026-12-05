@@ -516,15 +516,21 @@ summary {
 .campaign-list-row:hover {
   background: #fbfcfa;
 }
-.campaign-list-icon {
-  align-items: center;
-  background: #eef3e9;
-  border-radius: 10px;
-  color: var(--green);
-  display: inline-flex;
-  flex: 0 0 50px;
-  height: 58px;
-  justify-content: center;
+.campaign-list-thumbnail {
+  background: #f4f5f2;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  flex: 0 0 120px;
+  height: 120px;
+  overflow: hidden;
+}
+.campaign-list-thumbnail iframe {
+  border: 0;
+  height: 600px;
+  pointer-events: none;
+  transform: scale(0.2);
+  transform-origin: top left;
+  width: 600px;
 }
 .campaign-list-main {
   flex: 1;
@@ -629,13 +635,13 @@ summary {
     flex-wrap: wrap;
   }
   .campaign-list-main {
-    flex-basis: calc(100% - 68px);
+    flex-basis: calc(100% - 138px);
   }
   .campaign-list-actions {
     margin-left: auto;
   }
   .campaign-list-recipients {
-    margin-left: 68px;
+    margin-left: 138px;
     text-align: left;
   }
   .campaign-list-menu > div {
@@ -647,16 +653,22 @@ summary {
     gap: 12px;
     padding: 18px;
   }
-  .campaign-list-icon {
-    flex-basis: 40px;
-    height: 48px;
+  .campaign-list-thumbnail {
+    flex-basis: 80px;
+    height: 80px;
+  }
+  .campaign-list-thumbnail iframe {
+    transform: scale(0.13333);
+  }
+  .campaign-list-main {
+    flex-basis: calc(100% - 92px);
   }
   .campaign-list-title {
     font-size: 15px;
   }
   .campaign-list-recipients,
   .campaign-list-actions {
-    margin-left: 52px;
+    margin-left: 92px;
   }
   .campaign-list-recipients + .campaign-list-actions {
     margin-left: auto;

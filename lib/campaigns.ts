@@ -5,6 +5,7 @@ import { db } from "./db";
 import { getDefaultFooter } from "./email-footers";
 import { AppError } from "./errors";
 import { normalizeImportedTitleColors } from "./archive-conversion";
+import { renderCampaignHtml } from "./campaign-email";
 
 export type CampaignPatch = Partial<{
   name: string;
@@ -78,6 +79,14 @@ export async function getCampaign(id: string) {
       campaign.content as unknown as TemplateContent,
     );
   return campaign;
+}
+
+export async function campaignThumbnailHtml(id: string) {
+  const campaign = await getCampaign(id);
+  return renderCampaignHtml(
+    campaign.content as unknown as TemplateContent,
+    (campaign.footer?.content ?? null) as unknown as TemplateContent | null,
+  );
 }
 
 export async function createCampaign(

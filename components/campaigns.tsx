@@ -3,7 +3,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
-  Mail,
   MailPlus,
   MoreHorizontal,
   Plus,
@@ -219,9 +218,15 @@ export function Campaigns() {
               const href = `/campaigns/${row.id}/${row.send ? "audience" : "design"}`;
               return (
                 <article className="campaign-list-row" key={row.id}>
-                  <span className="campaign-list-icon" aria-hidden="true">
-                    <Mail size={21} />
-                  </span>
+                  <div className="campaign-list-thumbnail">
+                    <iframe
+                      src={`/api/campaigns/${row.id}/thumbnail`}
+                      title={`${row.name} email thumbnail`}
+                      sandbox=""
+                      loading="lazy"
+                      tabIndex={-1}
+                    />
+                  </div>
                   <div className="campaign-list-main">
                     <Link className="campaign-list-title" href={href}>
                       {row.name}

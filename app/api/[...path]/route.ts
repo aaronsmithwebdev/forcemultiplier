@@ -150,6 +150,7 @@ import {
   updateFooter,
 } from "@/lib/email-footers";
 import {
+  campaignThumbnailHtml,
   createCampaign,
   deleteCampaign,
   getCampaign,
@@ -568,6 +569,18 @@ async function handle(
     }
     if (p[0] === "campaigns" && p[1]) {
       const id = templateId.parse(p[1]);
+      if (p[2] === "thumbnail" && p.length === 3 && method === "GET") {
+        // ponytail: Lazy rendering avoids stored files; cache previews if campaign lists grow large.
+        return new NextResponse(await campaignThumbnailHtml(id), {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy":
+              "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src https: data:; form-action 'none'; base-uri 'none'",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
       if (p[2] === "design-preview" && p.length === 3 && method === "POST") {
         const data = z
           .object({ content: campaignContent })

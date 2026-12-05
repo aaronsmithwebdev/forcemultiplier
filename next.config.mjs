@@ -16,6 +16,10 @@ export default {
           },
         ],
       },
+      {
+        source: "/api/campaigns/:id/thumbnail",
+        headers: [{ key: "X-Frame-Options", value: "SAMEORIGIN" }],
+      },
     ];
   },
 };
