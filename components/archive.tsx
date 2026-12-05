@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Copy, Eye, X } from "lucide-react";
 import { archivePreviewDocument } from "@/lib/archive-preview";
 import { api, Badge, Button, Empty, Heading, Loading, Notice } from "./common";
 import { useDate, useTimeZone } from "./time-zone";
@@ -39,6 +40,7 @@ type ImageState = {
 export function Archive() {
   const date = useDate();
   const { timeZone } = useTimeZone();
+  const previewDialog = useRef<HTMLDialogElement>(null);
   const [state, setState] = useState<State | null>(null);
   const [imageState, setImageState] = useState<ImageState | null>(null);
   const [query, setQuery] = useState("");
@@ -47,6 +49,7 @@ export function Archive() {
   const [selected, setSelected] = useState<Item | null>(null);
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
+  const [copyError, setCopyError] = useState("");
   const [unresolvedImages, setUnresolvedImages] = useState(0);
   const [busy, setBusy] = useState(false);
   const [converting, setConverting] = useState(false);
@@ -106,6 +109,12 @@ export function Archive() {
           setPreviewError((error as Error).message);
       });
     return () => controller.abort();
+  }, [selected]);
+
+  useEffect(() => {
+    const dialog = previewDialog.current;
+    if (selected && !dialog?.open) dialog?.showModal();
+    if (!selected && dialog?.open) dialog.close();
   }, [selected]);
 
   useEffect(() => {
@@ -208,14 +217,22 @@ export function Archive() {
   async function useInCampaign() {
     if (!selected) return;
     setConverting(true);
-    setError("");
+    setCopyError("");
     try {
       const campaign = await api(`archive/${selected.id}/campaign`, "POST");
       window.location.assign(`/campaigns/${campaign.id}/design`);
     } catch (cause) {
-      setError((cause as Error).message);
+      setCopyError((cause as Error).message);
       setConverting(false);
     }
+  }
+
+  function openPreview(item: Item) {
+    setPreviewHtml("");
+    setPreviewError("");
+    setCopyError("");
+    setUnresolvedImages(0);
+    setSelected(item);
   }
 
   const job = state?.importJob;
@@ -317,8 +334,10 @@ export function Archive() {
               <Button type="submit">Search</Button>
             </div>
           </form>
-          <section className="card archive-results">
-            <h2>{state.total.toLocaleString()} archived emails</h2>
+          <section className="card campaign-list archive-results">
+            <div className="campaign-list-toolbar">
+              <h2>{state.total.toLocaleString()} archived emails</h2>
+            </div>
             {!state.items.length ? (
               <Empty
                 title="No archived emails found"
@@ -329,55 +348,57 @@ export function Archive() {
                 }
               />
             ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Campaign</th>
-                      <th>Subject</th>
-                      <th>Sent</th>
-                      <th>Variant</th>
-                      <th>Preview</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {state.items.map((item) => (
-                      <tr key={item.id}>
-                        <td>{item.campaignName}</td>
-                        <td>{item.subject || "—"}</td>
-                        <td>
-                          {new Date(item.sentAt).toLocaleDateString("en-AU", {
-                            timeZone,
-                          })}
-                        </td>
-                        <td>{item.role}</td>
-                        <td>
-                          <Button
-                            variant="secondary"
-                            onClick={() => {
-                              setPreviewHtml("");
-                              setPreviewError("");
-                              setUnresolvedImages(0);
-                              setSelected({ ...item });
-                              setTimeout(
-                                () =>
-                                  document
-                                    .getElementById("archive-preview")
-                                    ?.scrollIntoView({ behavior: "smooth" }),
-                                0,
-                              );
-                            }}
-                          >
-                            Open
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="campaign-list-rows">
+                {state.items.map((item) => (
+                  <article className="campaign-list-row" key={item.id}>
+                    <div className="campaign-list-thumbnail archive-thumbnail">
+                      {/* ponytail: 25 lazy previews per page; persist thumbnail images if scrolling becomes slow. */}
+                      <iframe
+                        src={`/api/archive/${encodeURIComponent(item.id)}/preview`}
+                        title={`${item.campaignName} email thumbnail`}
+                        sandbox=""
+                        loading="lazy"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Preview ${item.campaignName}`}
+                        onClick={() => openPreview(item)}
+                      />
+                    </div>
+                    <div className="campaign-list-main">
+                      <button
+                        className="campaign-list-title archive-list-title"
+                        type="button"
+                        onClick={() => openPreview(item)}
+                      >
+                        {item.campaignName}
+                      </button>
+                      <p>{item.subject || "Subject not set"}</p>
+                      <div className="campaign-list-meta">
+                        <Badge tone="green">Archived</Badge>
+                        <span>Sent {date(item.sentAt)}</span>
+                        <span>{item.role}</span>
+                      </div>
+                    </div>
+                    <div className="campaign-list-recipients">
+                      <strong>{item.sendCount.toLocaleString()}</strong>
+                      <span>recipients</span>
+                    </div>
+                    <div className="campaign-list-actions">
+                      <Button
+                        variant="secondary"
+                        onClick={() => openPreview(item)}
+                      >
+                        Preview <Eye size={15} />
+                      </Button>
+                    </div>
+                  </article>
+                ))}
               </div>
             )}
-            <div className="button-row">
+            <div className="archive-pagination">
               <Button
                 variant="secondary"
                 disabled={offset === 0}
@@ -394,38 +415,45 @@ export function Archive() {
               </Button>
             </div>
           </section>
-          {selected && (
-            <section className="card archive-preview" id="archive-preview">
-              <div className="archive-preview-heading">
-                <div>
-                  <Badge tone="green">Archived</Badge>
-                  <h2>{selected.campaignName}</h2>
-                  <p>{selected.subject}</p>
-                  <small>
-                    Sent {date(selected.sentAt)} · {selected.role} ·{" "}
-                    {selected.sendCount.toLocaleString()} recipients
-                  </small>
-                </div>
-                <div className="button-row">
-                  <Button
-                    busy={converting}
-                    onClick={() => void useInCampaign()}
-                  >
-                    Use in new campaign
-                  </Button>
-                  <Button variant="secondary" onClick={() => setSelected(null)}>
-                    Close preview
-                  </Button>
-                </div>
+        </>
+      )}
+      <dialog
+        ref={previewDialog}
+        className="archive-preview-dialog"
+        aria-labelledby="archive-preview-title"
+        onCancel={(event) => {
+          if (converting) event.preventDefault();
+        }}
+        onClose={() => setSelected(null)}
+      >
+        {selected && (
+          <>
+            <div className="archive-preview-dialog-header">
+              <div>
+                <Badge tone="green">Archived</Badge>
+                <h2 id="archive-preview-title">{selected.campaignName}</h2>
+                <p>{selected.subject}</p>
+                <small>
+                  Sent {date(selected.sentAt)} · {selected.role} ·{" "}
+                  {selected.sendCount.toLocaleString()} recipients
+                </small>
+                <Notice message={copyError} />
               </div>
+              <button
+                className="icon-button"
+                type="button"
+                aria-label="Close preview"
+                disabled={converting}
+                onClick={() => previewDialog.current?.close()}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <div className="archive-preview-dialog-body">
               <Notice message={selected.warning || ""} />
-              <p>
-                Copied images are shown from Supabase. Links and other remote
-                requests remain blocked. The original HTML is stored separately.
-              </p>
               {unresolvedImages ? (
                 <Notice
-                  message={`${unresolvedImages} image references are intentionally blocked or unavailable. These are commonly Constant Contact social icons or tracking pixels.`}
+                  message={`${unresolvedImages} images are unavailable in this preview.`}
                 />
               ) : null}
               <Notice message={previewError} />
@@ -445,10 +473,22 @@ export function Archive() {
                   <pre>{selected.previewText}</pre>
                 </details>
               )}
-            </section>
-          )}
-        </>
-      )}
+            </div>
+            <div className="archive-preview-dialog-actions">
+              <Button
+                variant="secondary"
+                onClick={() => previewDialog.current?.close()}
+                disabled={converting}
+              >
+                Close
+              </Button>
+              <Button busy={converting} onClick={() => void useInCampaign()}>
+                <Copy size={16} /> Copy to new campaign
+              </Button>
+            </div>
+          </>
+        )}
+      </dialog>
     </>
   );
 }
