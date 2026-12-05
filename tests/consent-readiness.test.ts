@@ -3,7 +3,11 @@ import test, { type TestContext } from "node:test";
 import { createParagraphBlock } from "@templatical/types";
 import { db } from "../lib/db";
 import { marketingConsentReadiness } from "../lib/consent-readiness";
-import { campaignSendStep, startCampaignSend } from "../lib/campaign-sends";
+import {
+  campaignSendStep,
+  cancelCampaignSend,
+  startCampaignSend,
+} from "../lib/campaign-sends";
 import { confirmConsentBaseline } from "../lib/suppressions";
 
 const now = Date.parse("2026-10-06T03:00:00Z");
@@ -154,6 +158,7 @@ function sending(t: TestContext, status: string, serviceNotice = false) {
     manualExclusions: [],
     exclusionRules: { conjunction: "AND", items: [] },
     broadcastId: "broadcast-1",
+    scheduledAt: null as Date | null,
     importId: "import-1",
     segmentId: "segment-1",
     leaseUntil: null,
@@ -209,6 +214,43 @@ test("a waiting broadcast resumes once consent is fresh and sends exactly once",
   await campaignSendStep(send.id);
   assert.equal(send.status, "sent");
   assert.equal(submissions, 1);
+});
+
+test("scheduled broadcast is submitted with an ISO time and can be canceled", async (t) => {
+  setup(t);
+  const send = sending(t, "ready");
+  const scheduledAt = new Date("2030-12-05T22:00:00Z");
+  Object.assign(send, { scheduledAt });
+  mock(t, globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/send"))
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        scheduled_at: scheduledAt.toISOString(),
+      });
+    else if (path.endsWith("/cancel"))
+      assert.equal(path, "/broadcasts/broadcast-1/cancel");
+    else {
+      assert.equal(path, "/broadcasts/broadcast-1");
+      return Response.json({ id: "broadcast-1", status: "scheduled" });
+    }
+    return Response.json({ id: "broadcast-1" });
+  });
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "scheduled");
+  await cancelCampaignSend(send.campaignId);
+  assert.equal(send.status, "canceled");
+});
+
+test("scheduled broadcast becomes sent when Resend completes it", async (t) => {
+  setup(t);
+  const send = sending(t, "scheduled");
+  Object.assign(send, { scheduledAt: new Date("2026-10-06T02:00:00Z") });
+  mock(t, globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1");
+    return Response.json({ status: "sent" });
+  });
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "sent");
 });
 
 test("healthy marketing proceeds through import and broadcast without Salesforce calls", async (t) => {

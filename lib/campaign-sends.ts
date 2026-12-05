@@ -14,6 +14,8 @@ import {
   createResendBroadcast,
   createResendContactImport,
   createResendSegment,
+  cancelResendBroadcast,
+  getResendBroadcast,
   getResendContactImport,
   sendResendBatch,
   sendResendBroadcast,
@@ -591,6 +593,7 @@ export async function campaignAudienceOptions(campaignId: string) {
             status: true,
             counts: true,
             error: true,
+            scheduledAt: true,
             finishedAt: true,
           },
         },
@@ -682,6 +685,7 @@ export async function startCampaignSend(
   campaignId: string,
   userId: string,
   archiveReviewed = false,
+  scheduledAt: Date | null = null,
 ) {
   const campaign = await db.campaign.findUnique({
     where: { id: campaignId },
@@ -689,6 +693,10 @@ export async function startCampaignSend(
   });
   if (!campaign) throw new AppError("Campaign not found.", 404);
   if (campaign.send) return campaign.send;
+  if (scheduledAt && campaign.serviceNotice)
+    throw new AppError("Service notices cannot be scheduled.", 409);
+  if (scheduledAt && scheduledAt <= new Date())
+    throw new AppError("Choose a send time in the future.", 409);
   if (campaign.sourceArchiveId && !archiveReviewed)
     throw new AppError("Review the converted email before sending.", 409);
   if (!campaign.audienceIds.length)
@@ -767,6 +775,7 @@ export async function startCampaignSend(
         manualExclusions: campaign.manualExclusions,
         exclusionRules: campaign.exclusionRules as Prisma.InputJsonValue,
         createdBy: userId,
+        scheduledAt,
       },
     });
   } catch (error) {
@@ -785,6 +794,57 @@ export async function startCampaignSend(
     }
     throw error;
   }
+}
+
+export async function cancelCampaignSend(campaignId: string) {
+  const send = await db.campaignSend.findUnique({ where: { campaignId } });
+  if (
+    !send ||
+    !send.scheduledAt ||
+    ![
+      "pending",
+      "importing",
+      "ready",
+      "scheduled",
+      "queued",
+      "review",
+    ].includes(send.status)
+  )
+    throw new AppError(
+      "This campaign is no longer queued for cancellation.",
+      409,
+    );
+  if (["scheduled", "queued", "review"].includes(send.status)) {
+    if (!send.broadcastId)
+      throw new AppError("The Resend broadcast is missing.", 409);
+    const broadcast = await getResendBroadcast(send.broadcastId);
+    if (["scheduled", "queued"].includes(broadcast.status))
+      await cancelResendBroadcast(send.broadcastId);
+    else if (!["draft", "canceled"].includes(broadcast.status))
+      throw new AppError(
+        "Resend has already started or completed this broadcast. Check its status in Resend.",
+        409,
+      );
+    await db.campaignSend.updateMany({
+      where: { id: send.id, status: { in: ["scheduled", "queued", "review"] } },
+      data: { status: "canceled", finishedAt: new Date() },
+    });
+  } else {
+    const changed = await db.campaignSend.updateMany({
+      where: {
+        id: send.id,
+        status: { in: ["pending", "importing", "ready"] },
+        OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+      },
+      data: { status: "canceled", finishedAt: new Date() },
+    });
+    if (!changed.count)
+      throw new AppError(
+        "Campaign preparation is in progress. Try cancelling again shortly.",
+        409,
+      );
+  }
+  return db.campaignSend.findUnique({ where: { id: send.id } });
 }
 
 function csvCell(value: string) {
@@ -876,13 +936,57 @@ export async function newlySuppressedCount(sendId: string) {
 export async function campaignSendStep(id?: string) {
   const send = id
     ? await db.campaignSend.findUnique({ where: { id } })
-    : await db.campaignSend.findFirst({
+    : ((await db.campaignSend.findFirst({
         where: {
           status: { in: active },
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
         },
         orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
+      })) ??
+      (await db.campaignSend.findFirst({
+        where: {
+          status: { in: ["scheduled", "queued"] },
+          scheduledAt: { lte: new Date() },
+          OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+        },
+        orderBy: { updatedAt: "asc" },
+      })));
+  if (send && ["scheduled", "queued"].includes(send.status)) {
+    if (!send.broadcastId) return send;
+    const broadcast = await getResendBroadcast(send.broadcastId);
+    if (["sent", "canceled", "draft"].includes(broadcast.status)) {
+      const status =
+        broadcast.status === "draft" ? "canceled" : broadcast.status;
+      await db.$transaction([
+        db.campaignSend.updateMany({
+          where: { id: send.id, status: { in: ["scheduled", "queued"] } },
+          data: { status, finishedAt: new Date(), leaseUntil: null },
+        }),
+        ...(status === "sent"
+          ? [
+              db.campaignRecipient.updateMany({
+                where: { sendId: send.id },
+                data: { status: "submitted" },
+              }),
+              db.campaign.update({
+                where: { id: send.campaignId },
+                data: { status: "sent" },
+              }),
+            ]
+          : []),
+      ]);
+    } else if (broadcast.status === "queued" && send.status !== "queued")
+      await db.campaignSend.updateMany({
+        where: { id: send.id, status: "scheduled" },
+        data: { status: "queued", leaseUntil: new Date(Date.now() + 60_000) },
       });
+    else
+      await db.campaignSend.updateMany({
+        where: { id: send.id, status: { in: ["scheduled", "queued"] } },
+        data: { leaseUntil: new Date(Date.now() + 60_000) },
+      });
+    return db.campaignSend.findUnique({ where: { id: send.id } });
+  }
   if (!send || !active.includes(send.status)) return send;
   const lease = new Date(Date.now() + 90_000);
   const acquired = await db.campaignSend.updateMany({
@@ -1133,7 +1237,17 @@ export async function campaignSendStep(id?: string) {
     }
     if (await waitForConsent())
       return db.campaignSend.findUnique({ where: { id: send.id } });
-    await sendResendBroadcast(send.broadcastId);
+    if (send.scheduledAt && send.scheduledAt <= new Date())
+      throw new AppError(
+        "The scheduled time passed before preparation finished. Nothing was sent; create a new campaign with a later time.",
+        409,
+      );
+    await sendResendBroadcast(send.broadcastId, send.scheduledAt);
+    if (send.scheduledAt)
+      return db.campaignSend.update({
+        where: { id: send.id },
+        data: { status: "scheduled", leaseUntil: null },
+      });
     await db.$transaction([
       db.campaignRecipient.updateMany({
         where: { sendId: send.id },

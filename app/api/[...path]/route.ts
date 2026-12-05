@@ -27,7 +27,11 @@ import {
   staffPreferences,
   subscriberPreferences,
 } from "@/lib/preferences";
-import { timeZones } from "@/lib/time-zone";
+import {
+  defaultTimeZone,
+  scheduledLocalTime,
+  timeZones,
+} from "@/lib/time-zone";
 import {
   runFunraisinSyncStep,
   funraisinSyncState,
@@ -166,6 +170,7 @@ import {
   campaignAudienceOptions,
   previewCampaignRecipients,
   campaignSendStep,
+  cancelCampaignSend,
   saveAndPreviewCampaignAudience,
   startCampaignSend,
 } from "@/lib/campaign-sends";
@@ -604,14 +609,44 @@ async function handle(
       }
       if (p[2] === "send" && p.length === 3 && method === "POST") {
         const data = audienceSelection
-          .extend({ archiveReviewed: z.boolean().optional() })
+          .extend({
+            archiveReviewed: z.boolean().optional(),
+            sendAt: z.string().optional(),
+          })
           .parse(await body(request, 1_500_000));
+        let scheduledAt: Date | null = null;
+        if (data.sendAt !== undefined) {
+          const settings = await db.workspaceSettings.findUnique({
+            where: { id: "workspace" },
+            select: { timeZone: true },
+          });
+          try {
+            scheduledAt = scheduledLocalTime(
+              data.sendAt,
+              settings?.timeZone ?? defaultTimeZone,
+            );
+          } catch (error) {
+            throw new AppError((error as Error).message, 409);
+          }
+        }
         await saveAndPreviewCampaignAudience(id, data);
         return json(
-          await startCampaignSend(id, user.id, data.archiveReviewed),
+          await startCampaignSend(
+            id,
+            user.id,
+            data.archiveReviewed,
+            scheduledAt,
+          ),
           201,
         );
       }
+      if (
+        p[2] === "send" &&
+        p[3] === "cancel" &&
+        p.length === 4 &&
+        method === "POST"
+      )
+        return json(await cancelCampaignSend(id));
       if (
         p[2] === "send" &&
         p[3] === "step" &&

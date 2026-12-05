@@ -1043,6 +1043,19 @@ summary {
   gap: 18px;
   padding: 18px 26px;
 }
+.campaign-send-schedule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  padding: 16px 26px;
+  border-top: 1px solid var(--line);
+}
+.campaign-send-schedule label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .recipient-actions p {
   font-size: 12px;
 }

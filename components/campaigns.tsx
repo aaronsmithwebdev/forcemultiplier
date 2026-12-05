@@ -21,6 +21,7 @@ type CampaignRow = {
   send: {
     status: string;
     createdAt: string;
+    scheduledAt: string | null;
     finishedAt: string | null;
     _count: { recipients: number };
   } | null;
@@ -31,6 +32,14 @@ export function campaignListStatus(row: CampaignRow) {
   if (!row.send) return { label: "Draft", group: "draft", tone: "" };
   if (row.send.status === "sent")
     return { label: "Sent", group: "sent", tone: "green" };
+  if (row.send.status === "canceled")
+    return { label: "Canceled", group: "canceled", tone: "" };
+  if (["scheduled", "queued"].includes(row.send.status))
+    return {
+      label: row.send.status === "queued" ? "Queued" : "Scheduled",
+      group: "active",
+      tone: "amber",
+    };
   if (["failed", "review"].includes(row.send.status))
     return { label: "Needs review", group: "active", tone: "amber" };
   return { label: "In progress", group: "active", tone: "amber" };
@@ -157,33 +166,36 @@ export function Campaigns() {
             role="group"
             aria-label="Filter campaigns"
           >
-            {(["all", "draft", "sent", "active"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={filter === value ? "selected" : ""}
-                aria-pressed={filter === value}
-                onClick={() => setFilter(value)}
-              >
-                {
+            {(["all", "draft", "sent", "active", "canceled"] as const).map(
+              (value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={filter === value ? "selected" : ""}
+                  aria-pressed={filter === value}
+                  onClick={() => setFilter(value)}
+                >
                   {
-                    all: "All",
-                    draft: "Drafts",
-                    sent: "Sent",
-                    active: "Sending & review",
-                  }[value]
-                }
-                {rows && (
-                  <span>
-                    {value === "all"
-                      ? rows.length
-                      : rows.filter(
-                          (row) => campaignListStatus(row).group === value,
-                        ).length}
-                  </span>
-                )}
-              </button>
-            ))}
+                    {
+                      all: "All",
+                      draft: "Drafts",
+                      sent: "Sent",
+                      active: "Sending & review",
+                      canceled: "Canceled",
+                    }[value]
+                  }
+                  {rows && (
+                    <span>
+                      {value === "all"
+                        ? rows.length
+                        : rows.filter(
+                            (row) => campaignListStatus(row).group === value,
+                          ).length}
+                    </span>
+                  )}
+                </button>
+              ),
+            )}
           </div>
           <div className="search-box">
             <Search size={17} />
@@ -239,13 +251,21 @@ export function Campaigns() {
                       <span>
                         {row.send?.status === "sent" && row.send.finishedAt
                           ? "Sent"
-                          : row.send
-                            ? "Started"
-                            : "Updated"}{" "}
+                          : row.send?.scheduledAt &&
+                              ["scheduled", "queued"].includes(row.send.status)
+                            ? "Send time"
+                            : row.send
+                              ? "Started"
+                              : "Updated"}{" "}
                         {date(
                           row.send?.status === "sent" && row.send.finishedAt
                             ? row.send.finishedAt
-                            : row.send?.createdAt || row.updatedAt,
+                            : row.send?.scheduledAt &&
+                                ["scheduled", "queued"].includes(
+                                  row.send.status,
+                                )
+                              ? row.send.scheduledAt
+                              : row.send?.createdAt || row.updatedAt,
                         )}
                       </span>
                     </div>

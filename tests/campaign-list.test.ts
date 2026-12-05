@@ -20,6 +20,7 @@ test("campaign list groups drafts, sent campaigns, and sends needing review", ()
   const send = {
     status: "sent",
     createdAt: draft.updatedAt,
+    scheduledAt: null,
     finishedAt: draft.updatedAt,
     _count: { recipients: 42 },
   };
@@ -32,5 +33,15 @@ test("campaign list groups drafts, sent campaigns, and sends needing review", ()
     campaignListStatus({ ...draft, send: { ...send, status: "pending" } })
       .group,
     "active",
+  );
+  assert.equal(
+    campaignListStatus({ ...draft, send: { ...send, status: "scheduled" } })
+      .label,
+    "Scheduled",
+  );
+  assert.equal(
+    campaignListStatus({ ...draft, send: { ...send, status: "canceled" } })
+      .group,
+    "canceled",
   );
 });

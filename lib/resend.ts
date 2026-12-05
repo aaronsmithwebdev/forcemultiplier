@@ -192,12 +192,27 @@ export async function createResendBroadcast(input: {
   return data.id as string;
 }
 
-export async function sendResendBroadcast(id: string) {
+export async function sendResendBroadcast(
+  id: string,
+  scheduledAt?: Date | null,
+) {
   return resendRequest(`/broadcasts/${encodeURIComponent(id)}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: "{}",
+    body: JSON.stringify(
+      scheduledAt ? { scheduled_at: scheduledAt.toISOString() } : {},
+    ),
   });
+}
+
+export async function cancelResendBroadcast(id: string) {
+  return resendRequest(`/broadcasts/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function getResendBroadcast(id: string) {
+  return resendRequest(`/broadcasts/${encodeURIComponent(id)}`);
 }
 
 export type ResendBatchEmail = {

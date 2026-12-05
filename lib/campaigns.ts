@@ -60,6 +60,7 @@ export async function listCampaigns(search = "") {
         select: {
           status: true,
           createdAt: true,
+          scheduledAt: true,
           finishedAt: true,
           _count: { select: { recipients: true } },
         },

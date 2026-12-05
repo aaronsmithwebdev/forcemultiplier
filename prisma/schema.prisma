@@ -590,6 +590,7 @@ model CampaignSend {
   segmentId          String?
   importId           String?
   broadcastId        String?             @unique
+  scheduledAt        DateTime?
   leaseUntil         DateTime?
   error              String?
   createdBy          String

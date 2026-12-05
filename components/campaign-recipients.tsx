@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { QueryGroup } from "../lib/query-builder";
 import { api, Button, Loading, Notice } from "./common";
-import { useDate } from "./time-zone";
+import { useDate, useTimeZone } from "./time-zone";
 import { ContactQueryBuilder } from "./query-builder";
 
 type Audience = {
@@ -40,6 +40,7 @@ type SendState = {
   status: string;
   counts: Partial<Counts>;
   error: string | null;
+  scheduledAt: string | null;
   finishedAt: string | null;
 };
 type Review = {
@@ -198,6 +199,7 @@ function AudiencePicker({
 
 export function CampaignRecipients({ id }: { id: string }) {
   const date = useDate();
+  const { timeZone } = useTimeZone();
   const [review, setReview] = useState<Review | null>(null);
   const [included, setIncluded] = useState<string[]>([]);
   const [excluded, setExcluded] = useState<string[]>([]);
@@ -213,6 +215,8 @@ export function CampaignRecipients({ id }: { id: string }) {
   const [counts, setCounts] = useState<Counts | null>(null);
   const [counting, setCounting] = useState(false);
   const [sending, setSending] = useState(false);
+  const [schedule, setSchedule] = useState(false);
+  const [sendAt, setSendAt] = useState("");
   const [archiveReviewed, setArchiveReviewed] = useState(false);
   const [error, setError] = useState("");
 
@@ -334,6 +338,16 @@ export function CampaignRecipients({ id }: { id: string }) {
     return () => window.clearTimeout(timer);
   }, [id, load, review?.send]);
 
+  useEffect(() => {
+    if (!review?.send || !["scheduled", "queued"].includes(review.send.status))
+      return;
+    const timer = window.setInterval(
+      () => void load().catch((cause) => setError(cause.message)),
+      30_000,
+    );
+    return () => window.clearInterval(timer);
+  }, [load, review?.send?.status]);
+
   function selectionChanged() {
     setCounts(null);
     setCounting(false);
@@ -382,11 +396,17 @@ export function CampaignRecipients({ id }: { id: string }) {
       (review.sourceArchiveId && !archiveReviewed)
     )
       return;
+    if (schedule && !sendAt) {
+      setError("Choose a send date and time.");
+      return;
+    }
     if (
       !window.confirm(
         review.serviceNotice
           ? `Send this service notice to ${counts.recipients.toLocaleString()} recipients, including ${(counts.marketingOptOutsIncluded || 0).toLocaleString()} who opted out of marketing? This must contain only essential, non-promotional information and cannot be undone.`
-          : `Send this campaign to ${counts.recipients.toLocaleString()} recipients? This cannot be undone.`,
+          : schedule
+            ? `Schedule this campaign for ${sendAt.replace("T", " ")} ${timeZone} for ${counts.recipients.toLocaleString()} recipients?`
+            : `Send this campaign to ${counts.recipients.toLocaleString()} recipients? This cannot be undone.`,
       )
     )
       return;
@@ -401,7 +421,27 @@ export function CampaignRecipients({ id }: { id: string }) {
         preferenceCategoryId,
         preferenceExclusionIds,
         archiveReviewed,
+        ...(schedule ? { sendAt } : {}),
       });
+      await load();
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function cancelSend() {
+    if (
+      !window.confirm(
+        "Cancel this scheduled campaign? Resend may already have started sending if the send time has passed.",
+      )
+    )
+      return;
+    setSending(true);
+    setError("");
+    try {
+      await api(`campaigns/${id}/send/cancel`, "POST");
       await load();
     } catch (cause) {
       setError((cause as Error).message);
@@ -442,11 +482,11 @@ export function CampaignRecipients({ id }: { id: string }) {
       />
       {sendState ? (
         <div
-          className={`send-result ${["failed", "review"].includes(sendState.status) ? "failed" : ""}`}
+          className={`send-result ${["failed", "review", "canceled"].includes(sendState.status) ? "failed" : ""}`}
         >
           {sendState.status === "sent" ? (
             <CheckCircle2 size={22} />
-          ) : ["failed", "review"].includes(sendState.status) ? (
+          ) : ["failed", "review", "canceled"].includes(sendState.status) ? (
             <XCircle size={22} />
           ) : (
             <span className="send-pulse" />
@@ -455,26 +495,57 @@ export function CampaignRecipients({ id }: { id: string }) {
             <strong>
               {sendState.status === "sent"
                 ? "Campaign sent"
-                : sendState.status === "review"
-                  ? "Send status needs review"
-                  : sendState.status === "failed"
-                    ? "Send stopped safely"
-                    : sendState.error?.startsWith("Waiting for consent checks:")
-                      ? "Waiting for consent checks"
-                      : "Preparing and sending…"}
+                : sendState.status === "canceled"
+                  ? "Campaign canceled"
+                  : sendState.status === "scheduled"
+                    ? "Campaign scheduled"
+                    : sendState.status === "queued"
+                      ? "Campaign queued at Resend"
+                      : sendState.status === "review"
+                        ? "Send status needs review"
+                        : sendState.status === "failed"
+                          ? "Send stopped safely"
+                          : sendState.error?.startsWith(
+                                "Waiting for consent checks:",
+                              )
+                            ? "Waiting for consent checks"
+                            : "Preparing and sending…"}
             </strong>
             <p>
               {sendState.status === "sent"
                 ? `${Number(sendState.counts.recipients || 0).toLocaleString()} addresses were submitted to Resend${sendState.finishedAt ? ` on ${date(sendState.finishedAt)}` : ""}.`
-                : sendState.status === "review"
-                  ? review.serviceNotice
-                    ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
-                    : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
-                  : sendState.error ||
-                    (review.serviceNotice
-                      ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
-                      : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
+                : sendState.status === "canceled"
+                  ? "The campaign was canceled. Emails already sent from a Resend queue cannot be recalled."
+                  : ["scheduled", "queued"].includes(sendState.status)
+                    ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Send time ${date(sendState.scheduledAt)}.`
+                    : sendState.status === "review"
+                      ? review.serviceNotice
+                        ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
+                        : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
+                      : sendState.error ||
+                        (review.serviceNotice
+                          ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
+                          : sendState.scheduledAt
+                            ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
+                            : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
             </p>
+            {sendState.scheduledAt &&
+              [
+                "pending",
+                "importing",
+                "ready",
+                "scheduled",
+                "queued",
+                "review",
+              ].includes(sendState.status) && (
+                <Button
+                  variant="secondary"
+                  busy={sending}
+                  onClick={() => void cancelSend()}
+                >
+                  Cancel scheduled send
+                </Button>
+              )}
           </div>
         </div>
       ) : (
@@ -693,6 +764,29 @@ export function CampaignRecipients({ id }: { id: string }) {
               myself a test.
             </label>
           )}
+          {!review.serviceNotice && (
+            <div className="campaign-send-schedule">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={schedule}
+                  onChange={(event) => setSchedule(event.target.checked)}
+                />{" "}
+                Schedule for later
+              </label>
+              {schedule && (
+                <label>
+                  Send date and time ({timeZone})
+                  <input
+                    type="datetime-local"
+                    value={sendAt}
+                    onChange={(event) => setSendAt(event.target.value)}
+                    required
+                  />
+                </label>
+              )}
+            </div>
+          )}
           <div className="recipient-actions">
             <p>
               {counting
@@ -709,11 +803,13 @@ export function CampaignRecipients({ id }: { id: string }) {
                 !!parsed.invalid.length ||
                 !rulesValid ||
                 (!review.serviceNotice && preferenceCategoryId === null) ||
-                (!!review.sourceArchiveId && !archiveReviewed)
+                (!!review.sourceArchiveId && !archiveReviewed) ||
+                (schedule && !sendAt)
               }
               onClick={() => void send()}
             >
-              <Send size={16} /> Send campaign
+              <Send size={16} />{" "}
+              {schedule ? "Schedule campaign" : "Send campaign"}
             </Button>
           </div>
         </>
