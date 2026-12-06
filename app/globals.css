@@ -817,21 +817,20 @@ summary {
 .campaign-list-actions .button {
   padding: 8px 11px;
 }
-.campaign-list-menu > summary {
+.campaign-list-menu-trigger {
   align-items: center;
+  background: transparent;
   border: 1px solid var(--line);
   border-radius: 7px;
   color: var(--ink);
   display: flex;
   height: 36px;
   justify-content: center;
-  list-style: none;
+  padding: 0;
   width: 36px;
 }
-.campaign-list-menu > summary::-webkit-details-marker {
-  display: none;
-}
-.campaign-list-menu > summary:hover {
+.campaign-list-menu-trigger:hover,
+.campaign-list-menu-trigger[aria-expanded="true"] {
   background: var(--mint);
 }
 .campaign-list-menu > div {
@@ -850,8 +849,8 @@ summary {
   bottom: calc(50% + 22px);
   top: auto;
 }
-.campaign-list-menu a,
-.campaign-list-menu button {
+.campaign-list-menu > div a,
+.campaign-list-menu > div button {
   align-items: center;
   background: transparent;
   border: 0;
@@ -862,8 +861,8 @@ summary {
   text-align: left;
   width: 100%;
 }
-.campaign-list-menu a:hover,
-.campaign-list-menu button:hover {
+.campaign-list-menu > div a:hover,
+.campaign-list-menu > div button:hover {
   background: var(--mint);
 }
 @media (max-width: 850px) {

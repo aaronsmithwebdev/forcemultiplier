@@ -75,6 +75,27 @@ export function Campaigns() {
   const [templateId, setTemplateId] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const menu =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>("[data-campaign-menu]")
+          : null;
+      if (menu?.dataset.campaignMenu !== openMenuId) setOpenMenuId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpenMenuId(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuId]);
 
   useEffect(() => {
     Promise.all([api("campaigns"), api("templates")])
@@ -362,34 +383,72 @@ export function Campaigns() {
                           : "Continue"}{" "}
                       <ArrowUpRight size={15} />
                     </Link>
-                    <details className="campaign-list-menu">
-                      <summary aria-label={`More actions for ${row.name}`}>
+                    <div
+                      className="campaign-list-menu"
+                      data-campaign-menu={row.id}
+                    >
+                      <button
+                        type="button"
+                        className="campaign-list-menu-trigger"
+                        aria-label={`More actions for ${row.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={openMenuId === row.id}
+                        onClick={() =>
+                          setOpenMenuId((current) =>
+                            current === row.id ? null : row.id,
+                          )
+                        }
+                      >
                         <MoreHorizontal size={19} />
-                      </summary>
-                      <div>
-                        {row.send && (
-                          <Link href={`/campaigns/${row.id}/results`}>
-                            Results
-                          </Link>
-                        )}
-                        <Link href={`/campaigns/${row.id}/design`}>Design</Link>
-                        <Link href={`/campaigns/${row.id}/settings`}>
-                          Send settings
-                        </Link>
-                        <Link href={`/campaigns/${row.id}/audience`}>
-                          Audience
-                        </Link>
-                        {!row.send && (
-                          <button
-                            type="button"
-                            disabled={busy === row.id}
-                            onClick={() => void remove(row)}
+                      </button>
+                      {openMenuId === row.id && (
+                        <div role="menu">
+                          {row.send && (
+                            <Link
+                              role="menuitem"
+                              href={`/campaigns/${row.id}/results`}
+                              onClick={() => setOpenMenuId(null)}
+                            >
+                              Results
+                            </Link>
+                          )}
+                          <Link
+                            role="menuitem"
+                            href={`/campaigns/${row.id}/design`}
+                            onClick={() => setOpenMenuId(null)}
                           >
-                            <Trash2 size={15} /> Delete draft
-                          </button>
-                        )}
-                      </div>
-                    </details>
+                            Design
+                          </Link>
+                          <Link
+                            role="menuitem"
+                            href={`/campaigns/${row.id}/settings`}
+                            onClick={() => setOpenMenuId(null)}
+                          >
+                            Send settings
+                          </Link>
+                          <Link
+                            role="menuitem"
+                            href={`/campaigns/${row.id}/audience`}
+                            onClick={() => setOpenMenuId(null)}
+                          >
+                            Audience
+                          </Link>
+                          {!row.send && (
+                            <button
+                              role="menuitem"
+                              type="button"
+                              disabled={busy === row.id}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                void remove(row);
+                              }}
+                            >
+                              <Trash2 size={15} /> Delete draft
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
