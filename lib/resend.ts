@@ -124,6 +124,7 @@ export async function createResendContactImport(
   request: typeof fetch = fetch,
   fields: readonly string[] = [],
   includePreferenceUrl = false,
+  includeTrackingId = false,
 ) {
   if (Buffer.byteLength(csv) > 200_000_000)
     throw new AppError("This recipient import exceeds Resend's 200 MB limit.");
@@ -141,6 +142,9 @@ export async function createResendContactImport(
         ),
         ...(includePreferenceUrl
           ? { preference_url: { column: "Preference URL", type: "string" } }
+          : {}),
+        ...(includeTrackingId
+          ? { tracking_id: { column: "Tracking ID", type: "string" } }
           : {}),
         salesforce_contact_id: {
           column: "Salesforce Contact ID",

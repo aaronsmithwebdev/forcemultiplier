@@ -6,6 +6,7 @@ import { getDefaultFooter } from "./email-footers";
 import { AppError } from "./errors";
 import { normalizeImportedTitleColors } from "./archive-conversion";
 import { renderCampaignHtml } from "./campaign-email";
+import { campaignListMetrics } from "./campaign-results";
 
 export type CampaignPatch = Partial<{
   name: string;
@@ -44,7 +45,7 @@ const campaignSelect = {
 } as const;
 
 export async function listCampaigns(search = "") {
-  return db.campaign.findMany({
+  const rows = await db.campaign.findMany({
     where: search
       ? { name: { contains: search.slice(0, 100), mode: "insensitive" } }
       : undefined,
@@ -58,6 +59,7 @@ export async function listCampaigns(search = "") {
       updatedAt: true,
       send: {
         select: {
+          id: true,
           status: true,
           createdAt: true,
           scheduledAt: true,
@@ -67,6 +69,19 @@ export async function listCampaigns(search = "") {
       },
     },
   });
+  const sentIds = rows
+    .filter((row) => row.send?.status === "sent")
+    .map((row) => row.send!.id);
+  const metricsBySend = await campaignListMetrics(sentIds);
+  return rows.map((row) => ({
+    ...row,
+    send: row.send
+      ? {
+          ...row.send,
+          metrics: metricsBySend.get(row.send.id) ?? null,
+        }
+      : null,
+  }));
 }
 
 export async function getCampaign(id: string) {

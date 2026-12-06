@@ -600,6 +600,8 @@ model CampaignSend {
   updatedAt          DateTime            @updatedAt
   finishedAt         DateTime?
   recipients         CampaignRecipient[]
+  links              CampaignLink[]
+  events             CampaignTrackingEvent[]
 
   @@index([status, createdAt])
   @@schema("forcemultiplier")
@@ -617,13 +619,79 @@ model CampaignRecipient {
   status                   String       @default("selected")
   providerEmailId          String?
   messageId                String?
+  trackingKey              String?
+  deliveredAt              DateTime?
+  bouncedAt                DateTime?
+  bounceType               String?
+  bounceDetail             String?
+  complainedAt             DateTime?
+  unsubscribedAt           DateTime?
+  openedAt                 DateTime?
+  openSource               String?
+  proxyOpenedAt            DateTime?
+  clickedAt                DateTime?
+  botClickedAt             DateTime?
+  openCount                Int          @default(0)
+  proxyOpenCount           Int          @default(0)
+  clickCount               Int          @default(0)
+  botClickCount            Int          @default(0)
   lastEventAt              DateTime?
   providerContactDeletedAt DateTime?
   updatedAt                DateTime     @updatedAt
 
   @@id([sendId, email])
+  @@unique([sendId, trackingKey])
   @@index([email])
   @@index([sendId, status])
+  @@index([providerEmailId])
+  @@schema("forcemultiplier")
+}
+
+model CampaignLink {
+  id           String                  @id @default(cuid())
+  sendId       String
+  send         CampaignSend            @relation(fields: [sendId], references: [id], onDelete: Cascade)
+  position     Int
+  url          String                  @db.Text
+  label        String                  @default("")
+  dynamicField String?
+  createdAt    DateTime                @default(now())
+  events       CampaignTrackingEvent[]
+
+  @@unique([sendId, url])
+  @@index([sendId, position])
+  @@schema("forcemultiplier")
+}
+
+model CampaignTrackingEvent {
+  id             String        @id @default(cuid())
+  sendId         String
+  send           CampaignSend  @relation(fields: [sendId], references: [id], onDelete: Cascade)
+  email          String
+  linkId         String?
+  link           CampaignLink? @relation(fields: [linkId], references: [id], onDelete: SetNull)
+  kind           String
+  source         String
+  classification String
+  reason         String?
+  userAgent      String?
+  ipHash         String?
+  ipPrefix       String?
+  dedupeKey      String?       @unique
+  occurredAt     DateTime      @default(now())
+
+  @@index([sendId, kind, classification])
+  @@index([sendId, email, kind, occurredAt])
+  @@index([sendId, linkId, classification])
+  @@index([sendId, ipHash, kind, occurredAt])
+  @@schema("forcemultiplier")
+}
+
+model TrackingIpFeed {
+  id        String   @id
+  cidrs     String   @db.Text
+  fetchedAt DateTime @default(now())
+
   @@schema("forcemultiplier")
 }
 

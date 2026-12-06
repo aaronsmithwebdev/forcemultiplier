@@ -12,6 +12,21 @@ import {
 import { api, Button, Empty, Heading, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
 
+type CampaignMetrics = {
+  sent: number;
+  delivered: number;
+  bounced: number;
+  complained: number;
+  unsubscribed: number;
+  opened: number;
+  inferredOpened: number;
+  proxyOnlyOpened: number;
+  clicked: number;
+  botOnlyClicked: number;
+  openRate: number;
+  clickRate: number;
+  rateBasis: "delivered" | "sent";
+};
 type CampaignRow = {
   id: string;
   name: string;
@@ -19,11 +34,13 @@ type CampaignRow = {
   subject: string;
   updatedAt: string;
   send: {
+    id?: string;
     status: string;
     createdAt: string;
     scheduledAt: string | null;
     finishedAt: string | null;
     _count: { recipients: number };
+    metrics?: CampaignMetrics | null;
   } | null;
 };
 type TemplateRow = { id: string; name: string };
@@ -229,7 +246,14 @@ export function Campaigns() {
           <div className="campaign-list-rows">
             {filtered.map((row) => {
               const status = campaignListStatus(row);
-              const href = `/campaigns/${row.id}/${row.send ? "audience" : "design"}`;
+              const href = `/campaigns/${row.id}/${
+                row.send?.status === "sent"
+                  ? "results"
+                  : row.send
+                    ? "audience"
+                    : "design"
+              }`;
+              const metrics = row.send?.metrics;
               return (
                 <article className="campaign-list-row" key={row.id}>
                   <div className="campaign-list-thumbnail">
@@ -283,16 +307,59 @@ export function Campaigns() {
                     </div>
                   </div>
                   {row.send?.status === "sent" && (
-                    <div className="campaign-list-recipients">
-                      <strong>
-                        {row.send._count.recipients.toLocaleString()}
-                      </strong>
-                      <span>recipients</span>
+                    <div
+                      className="campaign-list-metrics"
+                      aria-label={`Campaign results for ${row.name}`}
+                    >
+                      <div className="campaign-list-metric">
+                        <strong>
+                          {(
+                            metrics?.sent ?? row.send._count.recipients
+                          ).toLocaleString()}
+                        </strong>
+                        <span>Sent</span>
+                      </div>
+                      <div
+                        className="campaign-list-metric"
+                        title={
+                          metrics?.proxyOnlyOpened
+                            ? `${metrics.opened.toLocaleString()} verified human opens (${metrics.proxyOnlyOpened.toLocaleString()} Apple MPP / proxy auto-opens excluded)`
+                            : `${(metrics?.opened ?? 0).toLocaleString()} verified human opens`
+                        }
+                      >
+                        <strong>
+                          {metrics ? `${metrics.openRate.toFixed(1)}%` : "0.0%"}
+                        </strong>
+                        <span>
+                          Opened · {(metrics?.opened ?? 0).toLocaleString()}
+                        </span>
+                      </div>
+                      <div
+                        className="campaign-list-metric"
+                        title={
+                          metrics?.botOnlyClicked
+                            ? `${metrics.clicked.toLocaleString()} verified human clicks (${metrics.botOnlyClicked.toLocaleString()} bot-only clickers filtered)`
+                            : `${(metrics?.clicked ?? 0).toLocaleString()} verified human clicks`
+                        }
+                      >
+                        <strong>
+                          {metrics
+                            ? `${metrics.clickRate.toFixed(1)}%`
+                            : "0.0%"}
+                        </strong>
+                        <span>
+                          Clicked · {(metrics?.clicked ?? 0).toLocaleString()}
+                        </span>
+                      </div>
                     </div>
                   )}
                   <div className="campaign-list-actions">
                     <Link className="button secondary" href={href}>
-                      {row.send ? "View send" : "Continue"}{" "}
+                      {row.send?.status === "sent"
+                        ? "View results"
+                        : row.send
+                          ? "View send"
+                          : "Continue"}{" "}
                       <ArrowUpRight size={15} />
                     </Link>
                     <details className="campaign-list-menu">
@@ -300,6 +367,11 @@ export function Campaigns() {
                         <MoreHorizontal size={19} />
                       </summary>
                       <div>
+                        {row.send && (
+                          <Link href={`/campaigns/${row.id}/results`}>
+                            Results
+                          </Link>
+                        )}
                         <Link href={`/campaigns/${row.id}/design`}>Design</Link>
                         <Link href={`/campaigns/${row.id}/settings`}>
                           Send settings

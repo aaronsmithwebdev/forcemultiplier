@@ -191,6 +191,13 @@ import {
   saveAndPreviewCampaignAudience,
   startCampaignSend,
 } from "@/lib/campaign-sends";
+import {
+  exportCampaignResultsCsv,
+  getCampaignResultRecipients,
+  getCampaignResults,
+  type RecipientFilter,
+} from "@/lib/campaign-results";
+import { APPLE_FEED_ID, refreshAppleIpFeed } from "@/lib/campaign-tracking";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -283,11 +290,27 @@ async function handle(
         request.headers.get("authorization") !== `Bearer ${secret}`
       )
         throw new AppError("Cron authorization failed.", 401);
-      const [deliveryIssues, resendContacts] = await Promise.all([
+      const [deliveryIssues, resendContacts, appleIpFeed] = await Promise.all([
         purgeExpiredDeliveryIssues(),
         runResendContactCleanup(),
+        (async () => {
+          try {
+            const existing = await db.trackingIpFeed.findUnique({
+              where: { id: APPLE_FEED_ID },
+              select: { fetchedAt: true },
+            });
+            if (
+              existing &&
+              Date.now() - existing.fetchedAt.getTime() < 24 * 3_600_000
+            )
+              return { skipped: true };
+            return await refreshAppleIpFeed();
+          } catch (error) {
+            return { error: publicError(error).error };
+          }
+        })(),
       ]);
-      return json({ deliveryIssues, resendContacts });
+      return json({ deliveryIssues, resendContacts, appleIpFeed });
     }
     if (key === "cron/unsubscribes" && method === "GET") {
       const secret = process.env.CRON_SECRET;
@@ -703,6 +726,104 @@ async function handle(
               null) as unknown as TemplateContent | null,
           ),
         });
+      }
+      if (p[2] === "results" && p.length === 3 && method === "GET")
+        return json(await getCampaignResults(id));
+      if (
+        p[2] === "results" &&
+        p[3] === "recipients" &&
+        p.length === 4 &&
+        method === "GET"
+      ) {
+        const filter = z
+          .enum([
+            "all",
+            "opened",
+            "clicked",
+            "apple_mpp",
+            "not_opened",
+            "bounced",
+            "complained",
+            "unsubscribed",
+            "bot_clicked",
+          ])
+          .default("all")
+          .parse(params.get("filter") || "all") as RecipientFilter;
+        const page = z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(10_000)
+          .default(1)
+          .parse(params.get("page") || "1");
+        const pageSize = z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(50)
+          .parse(params.get("pageSize") || "50");
+        const linkId = params.get("linkId")
+          ? templateId.parse(params.get("linkId"))
+          : undefined;
+        const includeBots = params.get("includeBots") === "1";
+        return json(
+          await getCampaignResultRecipients(id, {
+            filter,
+            linkId,
+            includeBots,
+            search: params.get("q") || "",
+            page,
+            pageSize,
+          }),
+        );
+      }
+      if (
+        p[2] === "results" &&
+        p[3] === "export" &&
+        p.length === 4 &&
+        method === "GET"
+      ) {
+        const filter = z
+          .enum([
+            "all",
+            "opened",
+            "clicked",
+            "apple_mpp",
+            "not_opened",
+            "bounced",
+            "complained",
+            "unsubscribed",
+            "bot_clicked",
+          ])
+          .default("all")
+          .parse(params.get("filter") || "all") as RecipientFilter;
+        const linkId = params.get("linkId")
+          ? templateId.parse(params.get("linkId"))
+          : undefined;
+        const includeBots = params.get("includeBots") === "1";
+        const exported = await exportCampaignResultsCsv(id, {
+          filter,
+          linkId,
+          includeBots,
+          search: params.get("q") || "",
+        });
+        return new NextResponse(exported.csv, {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${exported.filename}"`,
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      if (
+        p[2] === "results" &&
+        p[3] === "refresh-apple-ips" &&
+        p.length === 4 &&
+        method === "POST"
+      ) {
+        return json(await refreshAppleIpFeed());
       }
       if (p[2] === "review" && p.length === 3 && method === "GET")
         return json(await campaignAudienceOptions(id));

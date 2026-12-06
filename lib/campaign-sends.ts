@@ -11,6 +11,11 @@ import { marketingConsentReadiness } from "./consent-readiness";
 import { startPull } from "./audiences";
 import { preferenceUrl, validatePreferenceCategories } from "./preferences";
 import {
+  instrumentCampaignHtml,
+  persistCampaignLinks,
+  recipientTrackingKey,
+} from "./campaign-tracking";
+import {
   resendStatus,
   createResendBroadcast,
   createResendContactImport,
@@ -870,10 +875,12 @@ export function resendContactImportCsv(
     email: string;
     name: string | null;
     salesforceId: string | null;
+    trackingKey?: string | null;
     data?: unknown;
   }[],
   fields: readonly string[] = [],
   includePreferenceUrl = false,
+  includeTrackingId = false,
 ) {
   return [
     [
@@ -883,6 +890,7 @@ export function resendContactImportCsv(
       "Salesforce Contact ID",
       ...fields,
       ...(includePreferenceUrl ? ["Preference URL"] : []),
+      ...(includeTrackingId ? ["Tracking ID"] : []),
     ].join(","),
     ...recipients.map((recipient) => {
       const parts = (recipient.name || "").trim().split(/\s+/).filter(Boolean);
@@ -901,6 +909,9 @@ export function resendContactImportCsv(
           ),
         ),
         ...(includePreferenceUrl ? [preferenceUrl(recipient.email)] : []),
+        ...(includeTrackingId
+          ? [recipient.trackingKey || recipientTrackingKey(recipient.email)]
+          : []),
       ]
         .map(csvCell)
         .join(",");
@@ -1213,6 +1224,7 @@ export async function campaignSendStep(id?: string) {
             name: row.name,
             salesforceId: row.salesforceId,
             personId: row.personId,
+            trackingKey: recipientTrackingKey(row.email),
             data: (row.data ?? {}) as Prisma.InputJsonValue,
           })),
           skipDuplicates: true,
@@ -1252,13 +1264,14 @@ export async function campaignSendStep(id?: string) {
           JSON.stringify([send.content, send.footerContent]),
         ),
       );
-      const csv = resendContactImportCsv(recipients, fields, true);
+      const csv = resendContactImportCsv(recipients, fields, true, true);
       const importId = await createResendContactImport(
         segmentId,
         csv,
         undefined,
         undefined,
         fields,
+        true,
         true,
       );
       return db.campaignSend.update({
@@ -1296,17 +1309,31 @@ export async function campaignSendStep(id?: string) {
           ? null
           : normalizeFooterContent(send.footerContent),
       );
+      const TRACKING_TOKEN_SLOT = "__FM_TRACKING_KEY__";
+      const instrumented = instrumentCampaignHtml(
+        rendered,
+        send.id,
+        TRACKING_TOKEN_SLOT,
+      );
+      await persistCampaignLinks(send.id, instrumented.links);
       const submitted = await db.campaignRecipient.count({
         where: { sendId: send.id, status: "submitted" },
       });
       const result = await sendResendBatch(
-        recipients.map((recipient) => ({
-          from: `${send.fromName} <${send.fromEmail}>`,
-          to: [recipient.email],
-          subject: send.subject,
-          html: prepareServiceNoticeHtml(rendered, recipient),
-          reply_to: send.replyToEmail,
-        })),
+        recipients.map((recipient) => {
+          const trackingKey =
+            recipient.trackingKey || recipientTrackingKey(recipient.email);
+          return {
+            from: `${send.fromName} <${send.fromEmail}>`,
+            to: [recipient.email],
+            subject: send.subject,
+            html: prepareServiceNoticeHtml(
+              instrumented.html,
+              recipient,
+            ).replaceAll(TRACKING_TOKEN_SLOT, encodeURIComponent(trackingKey)),
+            reply_to: send.replyToEmail,
+          };
+        }),
         `service-notice/${send.id}/${submitted}`,
       );
       await db.$transaction(
@@ -1360,12 +1387,18 @@ export async function campaignSendStep(id?: string) {
           ? null
           : normalizeFooterContent(send.footerContent),
       );
+      const instrumented = instrumentCampaignHtml(
+        prepareBroadcastHtml(rendered),
+        send.id,
+        "{{{contact.tracking_id}}}",
+      );
+      await persistCampaignLinks(send.id, instrumented.links);
       const broadcastId = await createResendBroadcast({
         segmentId: send.segmentId,
         name: campaign.name,
         from: `${send.fromName} <${send.fromEmail}>`,
         subject: send.subject,
-        html: prepareBroadcastHtml(rendered),
+        html: instrumented.html,
       });
       return db.campaignSend.update({
         where: { id: send.id },

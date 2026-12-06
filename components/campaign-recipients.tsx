@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
+  ArrowUpRight,
   CheckCircle2,
   FileUp,
   Plus,
@@ -574,6 +576,16 @@ export function CampaignRecipients({ id }: { id: string }) {
                                 ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
                                 : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
             </p>
+            {sendState.status === "sent" && (
+              <div style={{ marginTop: 12 }}>
+                <Link
+                  href={`/campaigns/${id}/results`}
+                  className="button secondary"
+                >
+                  View campaign results <ArrowUpRight size={15} />
+                </Link>
+              </div>
+            )}
             {sendState.scheduledAt &&
               [
                 "pending",

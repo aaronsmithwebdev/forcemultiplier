@@ -4,6 +4,7 @@ import { db } from "./db";
 import { normalizedEmail } from "./email";
 import { AppError } from "./errors";
 import { appUrl, decrypt, encrypt } from "./security";
+import { attributeCampaignUnsubscribe } from "./resend-webhooks";
 
 export function preferenceUrl(email: string) {
   return `${appUrl()}/manage-email-preferences?token=${encodeURIComponent(encrypt(email))}`;
@@ -177,6 +178,7 @@ export async function unsubscribeAll(email: string) {
       data: { email, source: "subscriber_unsubscribe_all" },
     });
   });
+  await attributeCampaignUnsubscribe(email, new Date());
   return subscriberPreferences(email);
 }
 
