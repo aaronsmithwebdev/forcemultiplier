@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { convertHtmlTemplate } from "@templatical/import-html";
 import {
   combineImportedParagraphs,
+  convertConstantContactMergeTags,
   normalizeImportedTitleColors,
   prepareArchiveForConversion,
 } from "../lib/archive-conversion";
@@ -112,4 +113,50 @@ test("different paragraph spacing stays in a separate block", () => {
   assert.equal(section.children[0].length, 2);
   assert.equal(section.children[0][0].type, "paragraph");
   assert.equal(section.children[0][1].type, "paragraph");
+});
+
+test("Constant Contact conditional greetings, OR fallbacks, and plain merge tags convert cleanly", () => {
+  const bareGreeting = convertConstantContactMergeTags(
+    "[[IF firstName IS NOTEMPTY]]Hello [[firstName]][[ELSE]]Hello[[ENDIF]],",
+  );
+  assert.equal(bareGreeting.text, "Hello {{contact.FirstName|there}},");
+  assert.equal(bareGreeting.converted, 1);
+  assert.equal(bareGreeting.unconverted.length, 0);
+  assert.ok(bareGreeting.notes.length > 0);
+
+  const customGreeting = convertConstantContactMergeTags(
+    "[[IF firstName IS NOTEMPTY]]Hello [[firstName]][[ELSE]]Hello friend[[ENDIF]],",
+  );
+  assert.equal(customGreeting.text, "Hello {{contact.FirstName|friend}},");
+  assert.equal(customGreeting.notes.length, 0);
+
+  const punctuatedGreeting = convertConstantContactMergeTags(
+    "[[IF firstName IS NOTEMPTY]]Hi [[firstName]],[[ELSE]]Hi Valued Supporter,[[ENDIF]]",
+  );
+  assert.equal(
+    punctuatedGreeting.text,
+    "Hi {{contact.FirstName|Valued Supporter}},",
+  );
+
+  const standaloneConditional = convertConstantContactMergeTags(
+    "[[IF firstName IS NOTEMPTY]][[firstName]][[ELSE]]Friend[[ENDIF]]",
+  );
+  assert.equal(standaloneConditional.text, "{{contact.FirstName|Friend}}");
+
+  const inlineOr = convertConstantContactMergeTags(
+    `Dear [[FIRSTNAME OR "Valued Supporter"]] [[lastName OR 'Member']] ([[emailAddress]]), [[firstName OR ""]]`,
+  );
+  assert.equal(
+    inlineOr.text,
+    "Dear {{contact.FirstName|Valued Supporter}} {{contact.LastName|Member}} ({{contact.Email}}), {{contact.FirstName|}}",
+  );
+  assert.equal(inlineOr.unconverted.length, 0);
+
+  const prepared = prepareArchiveForConversion(
+    "<html><body><table><tr><td><p>[[IF firstName IS NOTEMPTY]]Hello [[firstName]][[ELSE]]Hello supporter[[ENDIF]],</p><p>Hi [[FIRSTNAME OR &quot;friend&quot;]] from [[companyName]]</p></td></tr></table></body></html>",
+    new Map(),
+  );
+  assert.match(prepared.html, /Hello \{\{contact\.FirstName\|supporter\}\},/);
+  assert.match(prepared.html, /Hi \{\{contact\.FirstName\|friend\}\}/);
+  assert.deepEqual(prepared.unconvertedMergeTags, ["[[companyName]]"]);
 });

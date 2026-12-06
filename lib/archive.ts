@@ -10,6 +10,7 @@ import {
 import { rewriteArchiveImages } from "./archive-images";
 import {
   combineImportedParagraphs,
+  convertConstantContactMergeTags,
   normalizeImportedTitleColors,
   prepareArchiveForConversion,
 } from "./archive-conversion";
@@ -574,6 +575,10 @@ export async function createCampaignFromArchive(id: string, userId: string) {
       .map((image) => [image.url, archiveImageUrl(image.storagePath!)]),
   );
   const prepared = prepareArchiveForConversion(html, mapped);
+  const subjectConverted = convertConstantContactMergeTags(item.subject);
+  const preheaderConverted = convertConstantContactMergeTags(
+    item.preheader || "",
+  );
   const { content, report } = convertHtmlTemplate(prepared.html);
   combineImportedParagraphs(content);
   normalizeImportedTitleColors(content, true);
@@ -586,6 +591,25 @@ export async function createCampaignFromArchive(id: string, userId: string) {
     report.warnings.push(
       "Images without a workspace backup, including backgrounds, were omitted. Replace any needed images before sending.",
     );
+  const mergeTagNotes = [
+    ...new Set([
+      ...prepared.mergeTagNotes,
+      ...subjectConverted.notes,
+      ...preheaderConverted.notes,
+    ]),
+  ];
+  for (const note of mergeTagNotes) report.warnings.push(note);
+  const unconvertedMergeTags = [
+    ...new Set([
+      ...prepared.unconvertedMergeTags,
+      ...subjectConverted.unconverted,
+      ...preheaderConverted.unconverted,
+    ]),
+  ];
+  if (unconvertedMergeTags.length)
+    report.warnings.push(
+      `Unconverted Constant Contact merge tags remain and must be replaced before sending: ${unconvertedMergeTags.join(", ")}.`,
+    );
   report.warnings.push(
     "Review and replace old Constant Contact tracking, unsubscribe, and footer content before sending.",
   );
@@ -593,7 +617,7 @@ export async function createCampaignFromArchive(id: string, userId: string) {
     (entry) => entry.status !== "converted",
   );
   content.settings.preheaderText =
-    item.preheader || content.settings.preheaderText;
+    preheaderConverted.text || content.settings.preheaderText;
   if (JSON.stringify(content).length > 2_000_000)
     throw new AppError(
       "The converted email exceeds the editor size limit.",
@@ -603,8 +627,8 @@ export async function createCampaignFromArchive(id: string, userId: string) {
     data: {
       name: item.campaignName.slice(0, 120),
       content: content as unknown as Prisma.InputJsonValue,
-      subject: item.subject,
-      preheader: item.preheader || "",
+      subject: subjectConverted.text,
+      preheader: preheaderConverted.text,
       fromName: item.fromName || "",
       sourceArchiveId: item.id,
       conversionReport: report as unknown as Prisma.InputJsonValue,

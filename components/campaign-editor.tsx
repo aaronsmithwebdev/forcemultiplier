@@ -13,6 +13,11 @@ import { FooterPicker, type FooterOption } from "./footer-picker";
 import { FooterPreview } from "./footer-preview";
 import { footerLayout } from "@/lib/email-layout";
 import { customizeTemplaticalEditor } from "./templatical-editor";
+import {
+  MergeTagHelp,
+  MergeTagPickerModal,
+  useMergeTagPicker,
+} from "./merge-tag-picker";
 
 export function CampaignEditor({ id, email }: { id: string; email: string }) {
   const container = useRef<HTMLDivElement>(null);
@@ -35,6 +40,12 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
   );
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
+  const {
+    request: mergeTagRequest,
+    bindContainer: bindMergeTagContainer,
+    requestTag: requestMergeTag,
+    close: closeMergeTagPicker,
+  } = useMergeTagPicker();
 
   useEffect(() => {
     if (!container.current) return;
@@ -42,6 +53,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     let cancelled = false;
     let editor: TemplaticalEditor | null = null;
     let stopIssueTooltips = () => {};
+    let stopMergeTagCapture = () => {};
     async function mount() {
       try {
         const [tags, campaign, footerRows]: [
@@ -77,7 +89,11 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
             campaign.content,
             campaign.footer?.content ?? null,
           ),
-          mergeTags: { syntax: "liquid", tags },
+          mergeTags: {
+            syntax: "liquid",
+            tags,
+            onRequest: (context) => requestMergeTag(tags, context),
+          },
           media: templateMediaProvider(),
           templates: {
             load: async (campaignId) => {
@@ -113,6 +129,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
           container.current!,
           instance,
         );
+        stopMergeTagCapture = bindMergeTagContainer(container.current!);
         await editor.load(id);
         if (!cancelled) setLoading(false);
       } catch (cause) {
@@ -127,9 +144,18 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
       cancelled = true;
       editorRef.current = null;
       stopIssueTooltips();
+      stopMergeTagCapture();
+      closeMergeTagPicker(null);
       editor?.unmount();
     };
-  }, [email, id, footerRevision]);
+  }, [
+    bindMergeTagContainer,
+    closeMergeTagPicker,
+    email,
+    footerRevision,
+    id,
+    requestMergeTag,
+  ]);
 
   useEffect(() => {
     if (!designContent || loading || changingFooter) return;
@@ -248,10 +274,15 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
           )}
         </section>
       )}
+      <MergeTagHelp />
       <div className="template-editor-frame">
         {loading && <Loading />}
         <div ref={container} className="templatical-container" />
       </div>
+      <MergeTagPickerModal
+        request={mergeTagRequest}
+        onClose={closeMergeTagPicker}
+      />
       {designContent && (
         <section className="card campaign-footer-picker">
           <div className="section-toolbar">

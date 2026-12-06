@@ -1,6 +1,194 @@
 import { parse, serialize } from "parse5";
 import type { Block, TemplateContent } from "@templatical/types";
 import { rewriteArchiveImages } from "./archive-images";
+import {
+  DEFAULT_CONTACT_MERGE_TAG_FALLBACKS,
+  findConstantContactMergeTags,
+  formatContactMergeTag,
+  validateMergeTagFallback,
+} from "./template-merge-tags";
+
+const CONSTANT_CONTACT_FIELD_MAP: Record<string, string> = {
+  firstname: "FirstName",
+  first_name: "FirstName",
+  lastname: "LastName",
+  last_name: "LastName",
+  email: "Email",
+  emailaddress: "Email",
+  email_address: "Email",
+};
+
+function mapConstantContactField(raw: string) {
+  return CONSTANT_CONTACT_FIELD_MAP[raw.trim().toLowerCase()] ?? null;
+}
+
+function normalizeSpace(value: string) {
+  return value.replace(/\u00a0/g, " ");
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function convertConstantContactMergeTags(input: string) {
+  if (!input.includes("[[")) {
+    return {
+      text: input,
+      converted: 0,
+      notes: [] as string[],
+      unconverted: [] as string[],
+    };
+  }
+  let converted = 0;
+  const notes: string[] = [];
+
+  const formatConvertedTag = (field: string, fallback?: string) => {
+    if (fallback === "") return `{{contact.${field}|}}`;
+    return formatContactMergeTag(field, fallback);
+  };
+
+  // 1. Conditional blocks: [[IF firstName IS NOTEMPTY]]Hello [[firstName]][[ELSE]]Hello friend[[ENDIF]]
+  let text = input.replace(
+    /\[\[\s*IF\s+([A-Za-z_][A-Za-z0-9_.]*)\s+IS\s+NOTEMPTY\s*\]\]([\s\S]*?)(?:\[\[\s*ELSE\s*\]\]([\s\S]*?))?\[\[\s*ENDIF\s*\]\]/gi,
+    (full, rawField: string, thenPart: string, elsePart?: string) => {
+      const mapped = mapConstantContactField(rawField);
+      if (!mapped) return full;
+      const fieldTagRe = new RegExp(
+        `\\[\\[\\s*${escapeRegex(rawField)}(?:\\s+OR\\s+(?:"([^"]*)"|'([^']*)'))?\\s*\\]\\]`,
+        "i",
+      );
+      const tagMatch = fieldTagRe.exec(thenPart);
+      if (!tagMatch) return full;
+
+      const before = thenPart.slice(0, tagMatch.index);
+      const after = thenPart.slice(tagMatch.index + tagMatch[0].length);
+      const inlineFallback = tagMatch[1] ?? tagMatch[2];
+      const normBefore = normalizeSpace(before);
+      const normAfter = normalizeSpace(after);
+      const normElse =
+        elsePart !== undefined ? normalizeSpace(elsePart) : undefined;
+      const defaultFallback = DEFAULT_CONTACT_MERGE_TAG_FALLBACKS[mapped];
+
+      if (normElse !== undefined) {
+        if (
+          normElse.startsWith(normBefore) &&
+          normElse.endsWith(normAfter) &&
+          normElse.length >= normBefore.length + normAfter.length
+        ) {
+          const candidate = normElse
+            .slice(
+              normBefore.length,
+              normAfter.length
+                ? normElse.length - normAfter.length
+                : normElse.length,
+            )
+            .trim();
+          if (candidate && !validateMergeTagFallback(candidate)) {
+            converted++;
+            return `${before}${formatConvertedTag(mapped, candidate)}${after}`;
+          }
+          if (!candidate) {
+            converted++;
+            if (normBefore.trim()) {
+              const fallback = defaultFallback ?? "";
+              const replacement = `${before}${formatConvertedTag(mapped, fallback)}${after}`;
+              notes.push(
+                `Converted Constant Contact conditional greeting to "${replacement.trim()}" (click the merge tag to customise the fallback text).`,
+              );
+              return replacement;
+            }
+            return `${before}${formatConvertedTag(mapped, "")}${after}`;
+          }
+        }
+
+        if (
+          normElse.endsWith(normAfter) &&
+          normElse
+            .slice(
+              0,
+              normAfter.length
+                ? normElse.length - normAfter.length
+                : normElse.length,
+            )
+            .trimEnd() === normBefore.trimEnd()
+        ) {
+          converted++;
+          const fallback = defaultFallback ?? "";
+          const replacement = `${before}${formatConvertedTag(mapped, fallback)}${after}`;
+          notes.push(
+            `Converted Constant Contact conditional greeting to "${replacement.trim()}" because Resend broadcasts use a fallback word instead of IF/ELSE blocks (click the merge tag to change "${fallback || "the fallback"}").`,
+          );
+          return replacement;
+        }
+
+        if (!normBefore.trim() && !normAfter.trim()) {
+          const candidate = normElse.trim();
+          if (!candidate || !validateMergeTagFallback(candidate)) {
+            converted++;
+            return `${before}${formatConvertedTag(mapped, candidate)}${after}`;
+          }
+        }
+
+        converted++;
+        const fallback =
+          inlineFallback !== undefined &&
+          !validateMergeTagFallback(normalizeSpace(inlineFallback).trim())
+            ? normalizeSpace(inlineFallback).trim()
+            : defaultFallback;
+        const replacement = `${before}${formatConvertedTag(mapped, fallback)}${after}`;
+        notes.push(
+          `Converted Constant Contact conditional block (fallback "${normElse.trim()}") to "${replacement.trim()}". Review and edit the fallback text if needed.`,
+        );
+        return replacement;
+      }
+
+      converted++;
+      const fallback =
+        inlineFallback !== undefined &&
+        !validateMergeTagFallback(normalizeSpace(inlineFallback).trim())
+          ? normalizeSpace(inlineFallback).trim()
+          : defaultFallback;
+      const replacement = `${before}${formatConvertedTag(mapped, fallback)}${after}`;
+      notes.push(
+        `Converted Constant Contact conditional block to "${replacement.trim()}". Review and edit the fallback text if needed.`,
+      );
+      return replacement;
+    },
+  );
+
+  // 2. Inline OR fallbacks: [[firstName OR "Valued Supporter"]]
+  text = text.replace(
+    /\[\[\s*([A-Za-z_][A-Za-z0-9_.]*)\s+OR\s+(?:"([^"]*)"|'([^']*)')\s*\]\]/gi,
+    (full, rawField: string, doubleQuoted?: string, singleQuoted?: string) => {
+      const mapped = mapConstantContactField(rawField);
+      if (!mapped) return full;
+      const fallback = normalizeSpace(
+        doubleQuoted ?? singleQuoted ?? "",
+      ).trim();
+      if (fallback && validateMergeTagFallback(fallback)) return full;
+      converted++;
+      return formatConvertedTag(mapped, fallback);
+    },
+  );
+
+  // 3. Plain tags: [[firstName]], [[LASTNAME]], [[emailAddress]]
+  text = text.replace(
+    /\[\[\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\]\]/g,
+    (full, rawField: string) => {
+      const mapped = mapConstantContactField(rawField);
+      if (!mapped) return full;
+      converted++;
+      return formatContactMergeTag(mapped);
+    },
+  );
+
+  return {
+    text,
+    converted,
+    notes: [...new Set(notes)],
+    unconverted: findConstantContactMergeTags(text),
+  };
+}
 
 type Node = {
   tagName?: string;
@@ -40,6 +228,9 @@ export function prepareArchiveForConversion(
   const rewritten = rewriteArchiveImages(html, images).html;
   const document = parse(rewritten);
   let removedImages = 0;
+  let convertedMergeTags = 0;
+  const mergeTagNotes = new Set<string>();
+  const unconvertedMergeTags = new Set<string>();
   const cleanCss = (css: string) =>
     css
       .replace(/@import[^;]+;?/gi, "")
@@ -73,13 +264,27 @@ export function prepareArchiveForConversion(
       if (attr.name === "style") attr.value = cleanCss(attr.value);
       return true;
     });
-    if (inStyle && node.nodeName === "#text" && node.value)
-      node.value = cleanCss(node.value);
+    if (node.nodeName === "#text" && node.value) {
+      if (inStyle) node.value = cleanCss(node.value);
+      else if (node.value.includes("[[")) {
+        const result = convertConstantContactMergeTags(node.value);
+        node.value = result.text;
+        convertedMergeTags += result.converted;
+        for (const note of result.notes) mergeTagNotes.add(note);
+        for (const tag of result.unconverted) unconvertedMergeTags.add(tag);
+      }
+    }
     for (const child of node.childNodes || [])
       visit(child, node.tagName === "style");
   };
   visit(document as Node);
-  return { html: serialize(document), removedImages };
+  return {
+    html: serialize(document),
+    removedImages,
+    convertedMergeTags,
+    mergeTagNotes: [...mergeTagNotes],
+    unconvertedMergeTags: [...unconvertedMergeTags],
+  };
 }
 
 export function combineImportedParagraphs(content: TemplateContent) {

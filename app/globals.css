@@ -488,11 +488,130 @@ summary {
 .footer-editor-actions .button {
   white-space: nowrap;
 }
-.template-editor-toolbar code {
+.template-editor-toolbar code,
+.merge-tag-help code,
+.merge-tag-preview code {
   background: #eaf0e6;
   border-radius: 4px;
   color: var(--green);
   padding: 1px 5px;
+}
+.merge-tag-help {
+  background: #f8faf7;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+}
+.merge-tag-help summary {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  list-style: none;
+}
+.merge-tag-help summary::-webkit-details-marker {
+  display: none;
+}
+.merge-tag-help summary::after {
+  color: var(--green);
+  content: "Instructions";
+  font-size: 11px;
+  font-weight: 600;
+  margin-left: auto;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+.merge-tag-help[open] summary::after {
+  content: "Hide";
+}
+.merge-tag-help-body {
+  border-top: 1px solid var(--line);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.merge-tag-help-body ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+}
+.merge-tag-modal {
+  width: 540px;
+}
+.merge-tag-list {
+  max-height: 220px;
+}
+.merge-tag-group-title {
+  background: #f5f7f4;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 6px 12px;
+  position: sticky;
+  top: 0;
+}
+.merge-tag-list label.selected {
+  background: #eaf0e6;
+}
+.merge-tag-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.merge-tag-option-body small {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+.merge-tag-empty {
+  color: var(--muted);
+  margin: 0;
+  padding: 14px;
+  text-align: center;
+}
+.merge-tag-fallback-field {
+  margin-bottom: 14px;
+}
+.merge-tag-fallback-field input {
+  margin-top: 6px;
+  width: 100%;
+}
+.merge-tag-hint,
+.merge-tag-warning,
+.merge-tag-error {
+  font-size: 11px;
+  margin: 6px 0 0;
+}
+.merge-tag-hint {
+  color: var(--muted);
+}
+.merge-tag-warning {
+  color: #8a5300;
+}
+.merge-tag-error {
+  color: #b42318;
+}
+.merge-tag-preview {
+  align-items: center;
+  background: #f8faf7;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  padding: 8px 12px;
+}
+.merge-tag-modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
 }
 .template-editor-frame {
   background: white;

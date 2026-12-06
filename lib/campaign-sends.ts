@@ -1,4 +1,11 @@
-import { FUNRAISIN_FIELDS } from "./template-merge-tags";
+import {
+  CONTACT_MERGE_TAG_PATTERN,
+  effectiveContactMergeTagFallback,
+  findConstantContactMergeTags,
+  findContactMergeTags,
+  FUNRAISIN_FIELDS,
+  parseMergeTagFallback,
+} from "./template-merge-tags";
 import { Prisma } from "@prisma/client";
 import type { TemplateContent } from "@templatical/types";
 import type { QueryFilter, QueryGroup } from "./query-builder";
@@ -61,26 +68,45 @@ export function uniqueEmails(values: string[]) {
   );
 }
 
-export function prepareBroadcastHtml(html: string) {
-  let prepared = html
-    .replace(
-      /\{\{\s*contact\.FirstName\s*\}\}/g,
-      "{{{contact.first_name|there}}}",
-    )
-    .replace(/\{\{\s*contact\.LastName\s*\}\}/g, "{{{contact.last_name}}}")
-    .replace(/\{\{\s*contact\.Email\s*\}\}/g, "{{{contact.email}}}")
-    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "{{{contact.preference_url}}}");
-  for (const field of FUNRAISIN_FIELDS) {
-    prepared = prepared.replace(
-      new RegExp(`\\{\\{\\s*contact\\.${field}\\s*\\}\\}`, "g"),
-      `{{{contact.${field}}}}`,
+const RESEND_BROADCAST_FIELDS: Readonly<Record<string, string>> = {
+  FirstName: "contact.first_name",
+  LastName: "contact.last_name",
+  Email: "contact.email",
+  ...Object.fromEntries(
+    FUNRAISIN_FIELDS.map((field) => [field, `contact.${field}`]),
+  ),
+};
+
+function assertNoLeftoverConstantContactTags(html: string) {
+  const leftover = findConstantContactMergeTags(html);
+  if (leftover.length)
+    throw new AppError(
+      `This email still contains unconverted Constant Contact merge tags (${leftover.slice(0, 3).join(", ")}). Replace them with Mito News merge tags like {{contact.FirstName|there}} before sending.`,
+      409,
     );
-  }
-  const unsupported = [
-    ...prepared.matchAll(
-      /(?<!\{)\{\{(?!\{)\s*contact\.([A-Za-z0-9_.]+)\s*\}\}(?!\})/g,
-    ),
-  ].map((match) => match[1]);
+}
+
+export function prepareBroadcastHtml(html: string) {
+  assertNoLeftoverConstantContactTags(html);
+  const unsupported: string[] = [];
+  let prepared = html
+    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "{{{contact.preference_url}}}")
+    .replace(
+      CONTACT_MERGE_TAG_PATTERN,
+      (full, field: string, rawFallback?: string) => {
+        const resendField = RESEND_BROADCAST_FIELDS[field];
+        if (!resendField) {
+          unsupported.push(field);
+          return full;
+        }
+        const parsed = parseMergeTagFallback(rawFallback);
+        if (parsed.invalidReason) throw new AppError(parsed.invalidReason, 409);
+        const fallback = effectiveContactMergeTagFallback(field, parsed);
+        return fallback
+          ? `{{{${resendField}|${escapeHtml(fallback)}}}}`
+          : `{{{${resendField}}}}`;
+      },
+    );
   if (unsupported.length)
     throw new AppError(
       `This campaign uses merge fields that are not ready for broadcast: ${[...new Set(unsupported)].join(", ")}. Remove them or use FirstName, LastName, and Email.`,
@@ -132,31 +158,39 @@ export function personalizeContactHtml(
   html: string,
   recipient: { email: string; name: string | null; data?: unknown },
 ) {
+  assertNoLeftoverConstantContactTags(html);
   const parts = (recipient.name || "").trim().split(/\s+/).filter(Boolean);
-  const values = {
-    FirstName: parts[0] || "there",
+  const baseValues: Record<string, string> = {
+    FirstName: parts[0] || "",
     LastName: parts.slice(1).join(" "),
     Email: recipient.email,
   };
-  let prepared = html.replace(
-    /\{\{\s*contact\.(FirstName|LastName|Email)\s*\}\}/g,
-    (_match, field: keyof typeof values) => escapeHtml(values[field]),
-  );
   const data =
     recipient.data && typeof recipient.data === "object"
       ? (recipient.data as Record<string, unknown>)
       : {};
-  for (const field of FUNRAISIN_FIELDS) {
-    prepared = prepared.replace(
-      new RegExp(`\\{\\{\\s*contact\\.${field}\\s*\\}\\}`, "g"),
-      () => escapeHtml(String(data[field] ?? "")),
-    );
-  }
-  const unsupported = [
-    ...prepared.matchAll(
-      /(?<!\{)\{\{(?!\{)\s*contact\.([A-Za-z0-9_.]+)\s*\}\}(?!\})/g,
-    ),
-  ].map((match) => match[1]);
+  const unsupported: string[] = [];
+  const prepared = html.replace(
+    CONTACT_MERGE_TAG_PATTERN,
+    (full, field: string, rawFallback?: string) => {
+      const parsed = parseMergeTagFallback(rawFallback);
+      if (parsed.invalidReason) throw new AppError(parsed.invalidReason, 409);
+      const fallback = effectiveContactMergeTagFallback(field, parsed) ?? "";
+      if (field in baseValues) {
+        return escapeHtml(baseValues[field] || fallback);
+      }
+      if ((FUNRAISIN_FIELDS as readonly string[]).includes(field)) {
+        const raw = data[field];
+        const value =
+          raw !== null && raw !== undefined && raw !== ""
+            ? String(raw)
+            : fallback;
+        return escapeHtml(value);
+      }
+      unsupported.push(field);
+      return full;
+    },
+  );
   if (unsupported.length)
     throw new AppError(
       `This email uses merge fields that are not ready for delivery: ${[...new Set(unsupported)].join(", ")}. Remove them or use FirstName, LastName, and Email.`,
@@ -562,19 +596,20 @@ export async function previewCampaignRecipients(
             : personalizeContactHtml(html, row),
           missingFields: [
             ...new Set(
-              [
-                ...rendered!.matchAll(
-                  /\{\{\s*contact\.([A-Za-z0-9_.]+)\s*\}\}/g,
-                ),
-              ].map((match) => match[1]!),
+              findContactMergeTags(rendered!)
+                .filter(
+                  (tag) =>
+                    (FUNRAISIN_FIELDS as readonly string[]).includes(
+                      tag.field,
+                    ) &&
+                    !effectiveContactMergeTagFallback(tag.field, tag) &&
+                    (row.data?.[tag.field] === null ||
+                      row.data?.[tag.field] === undefined ||
+                      row.data?.[tag.field] === ""),
+                )
+                .map((tag) => tag.field),
             ),
-          ].filter(
-            (field) =>
-              (FUNRAISIN_FIELDS as readonly string[]).includes(field) &&
-              (row.data?.[field] === null ||
-                row.data?.[field] === undefined ||
-                row.data?.[field] === ""),
-          ),
+          ],
         }
       : {}),
   }));
@@ -870,6 +905,40 @@ function csvCell(value: string) {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
+function collectJsonStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value))
+    for (const item of value) collectJsonStrings(item, out);
+  else if (value && typeof value === "object")
+    for (const item of Object.values(value)) collectJsonStrings(item, out);
+  return out;
+}
+
+export function extractFunraisinMergeFields(...sources: unknown[]): {
+  fields: string[];
+  fallbacks: Record<string, string>;
+} {
+  const used = new Set<string>();
+  const fallbacksByField = new Map<string, Set<string>>();
+  for (const text of collectJsonStrings(sources)) {
+    for (const tag of findContactMergeTags(text)) {
+      if (!(FUNRAISIN_FIELDS as readonly string[]).includes(tag.field))
+        continue;
+      used.add(tag.field);
+      const set = fallbacksByField.get(tag.field) ?? new Set<string>();
+      set.add(effectiveContactMergeTagFallback(tag.field, tag) ?? "");
+      fallbacksByField.set(tag.field, set);
+    }
+  }
+  const fields = FUNRAISIN_FIELDS.filter((field) => used.has(field));
+  const fallbacks: Record<string, string> = {};
+  for (const field of fields) {
+    const values = [...(fallbacksByField.get(field) ?? [])];
+    if (values.length === 1 && values[0]) fallbacks[field] = values[0];
+  }
+  return { fields, fallbacks };
+}
+
 export function resendContactImportCsv(
   recipients: {
     email: string;
@@ -881,6 +950,7 @@ export function resendContactImportCsv(
   fields: readonly string[] = [],
   includePreferenceUrl = false,
   includeTrackingId = false,
+  fieldFallbacks: Readonly<Record<string, string>> = {},
 ) {
   return [
     [
@@ -899,15 +969,16 @@ export function resendContactImportCsv(
         parts[0] || "",
         parts.slice(1).join(" "),
         recipient.salesforceId || "",
-        ...fields.map((field) =>
-          escapeHtml(
-            String(
-              (recipient.data as Record<string, unknown> | undefined)?.[
-                field
-              ] ?? "",
-            ) || " ",
-          ),
-        ),
+        ...fields.map((field) => {
+          const raw = (recipient.data as Record<string, unknown> | undefined)?.[
+            field
+          ];
+          const value =
+            raw !== null && raw !== undefined && raw !== ""
+              ? String(raw)
+              : fieldFallbacks[field] || " ";
+          return escapeHtml(value);
+        }),
         ...(includePreferenceUrl ? [preferenceUrl(recipient.email)] : []),
         ...(includeTrackingId
           ? [recipient.trackingKey || recipientTrackingKey(recipient.email)]
@@ -1259,12 +1330,17 @@ export async function campaignSendStep(id?: string) {
         where: { sendId: send.id },
         orderBy: { email: "asc" },
       });
-      const fields = FUNRAISIN_FIELDS.filter((field) =>
-        new RegExp(`contact\\.${field}\\s*\\}\\}`).test(
-          JSON.stringify([send.content, send.footerContent]),
-        ),
+      const { fields, fallbacks } = extractFunraisinMergeFields(
+        send.content,
+        send.footerContent,
       );
-      const csv = resendContactImportCsv(recipients, fields, true, true);
+      const csv = resendContactImportCsv(
+        recipients,
+        fields,
+        true,
+        true,
+        fallbacks,
+      );
       const importId = await createResendContactImport(
         segmentId,
         csv,

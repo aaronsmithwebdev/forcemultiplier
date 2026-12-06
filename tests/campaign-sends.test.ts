@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   campaignExclusionSql,
+  extractFunraisinMergeFields,
   newlySuppressedCount,
   prepareBroadcastHtml,
   prepareServiceNoticeHtml,
@@ -196,4 +197,84 @@ test("Funraisin merge fields reach broadcasts, service notices and recipient imp
     /Salesforce Contact ID,FunraisinEventName,FunraisinDonationCount/,
   );
   assert.match(csv, /"Walk, &quot;Together&quot;","3"$/);
+});
+
+test("custom merge tag fallbacks work across broadcasts, service notices, and Funraisin imports", () => {
+  const broadcast = prepareBroadcastHtml(
+    '<html><body>Hello {{contact.FirstName|friend}}, {{contact.FirstName | default: "Mito supporter"}}, {{contact.FirstName|}}, {{contact.FirstName|O\'Brien & Co}}, {{contact.LastName|Member}}, {{contact.FunraisinEventName|our walk}}</body></html>',
+  );
+  assert.match(broadcast, /Hello \{\{\{contact\.first_name\|friend\}\}\},/);
+  assert.match(broadcast, /\{\{\{contact\.first_name\|Mito supporter\}\}\},/);
+  assert.match(broadcast, /\{\{\{contact\.first_name\}\}\},/);
+  assert.match(
+    broadcast,
+    /\{\{\{contact\.first_name\|O&#39;Brien &amp; Co\}\}\},/,
+  );
+  assert.match(broadcast, /\{\{\{contact\.last_name\|Member\}\}\},/);
+  assert.match(broadcast, /\{\{\{contact\.FunraisinEventName\|our walk\}\}\}/);
+
+  assert.throws(
+    () => prepareBroadcastHtml("<p>Hello {{contact.FirstName|a|b}}</p>"),
+    /cannot contain/,
+  );
+  assert.throws(
+    () =>
+      prepareBroadcastHtml(
+        "<p>[[IF firstName IS NOTEMPTY]]Hello [[firstName]][[ELSE]]Hello[[ENDIF]],</p>",
+      ),
+    /unconverted Constant Contact merge tags/,
+  );
+
+  assert.equal(
+    prepareServiceNoticeHtml(
+      '<p>Hello {{contact.FirstName|friend}}, {{contact.FirstName | default: "supporter"}}, {{contact.FirstName|}}, {{contact.FirstName}}, {{contact.LastName|Member}}, {{contact.FunraisinEventName|Mito Walk}}, {{contact.FunraisinDonationCount|none}}</p>',
+      {
+        email: "blank@example.org",
+        name: null,
+        data: { FunraisinDonationCount: 0 },
+      },
+    ),
+    "<p>Hello friend, supporter, , there, Member, Mito Walk, 0</p>",
+  );
+  assert.equal(
+    prepareServiceNoticeHtml(
+      "<p>Hello {{contact.FirstName|friend}}, {{contact.LastName|Member}}</p>",
+      { email: "ada@example.org", name: "Ada Lovelace" },
+    ),
+    "<p>Hello Ada, Lovelace</p>",
+  );
+  assert.throws(
+    () =>
+      prepareServiceNoticeHtml("<p>Hello [[firstName]]</p>", {
+        email: "ada@example.org",
+        name: "Ada",
+      }),
+    /unconverted Constant Contact merge tags/,
+  );
+
+  const extracted = extractFunraisinMergeFields({
+    blocks: [
+      {
+        type: "paragraph",
+        content: "<p>Welcome to {{contact.FunraisinEventName|our walk}}</p>",
+      },
+    ],
+  });
+  assert.deepEqual(extracted.fields, ["FunraisinEventName"]);
+  assert.deepEqual(extracted.fallbacks, { FunraisinEventName: "our walk" });
+  const csv = resendContactImportCsv(
+    [
+      {
+        email: "sam@example.org",
+        name: "Sam",
+        salesforceId: "003000000000000001",
+        data: {},
+      },
+    ],
+    extracted.fields,
+    false,
+    false,
+    extracted.fallbacks,
+  );
+  assert.match(csv, /"our walk"$/);
 });

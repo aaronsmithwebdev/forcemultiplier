@@ -300,6 +300,27 @@ test("two recipient previews resolve names, event URLs and missing values withou
   assert.equal(JSON.stringify(content), original);
 });
 
+test("recipient preview applies custom merge tag fallbacks and omits covered missing fields", async (t) => {
+  const { rows } = setup(t);
+  rows[1]!.name = "";
+  const fallbackContent: TemplateContent = {
+    ...content,
+    blocks: [
+      createParagraphBlock({
+        content:
+          '<p>Hello {{contact.FirstName|friend}} — {{contact.FunraisinFundraisingUrl|https://mito.org.au}}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>',
+      }),
+    ],
+  };
+  const [sample] = await previewCampaignRecipients("campaign-1", selection, {
+    emails: ["pat@example.org"],
+    content: fallbackContent,
+  });
+  assert.match(sample!.html!, /Hello friend/);
+  assert.match(sample!.html!, /https:\/\/mito\.org\.au/);
+  assert.deepEqual(sample!.missingFields, []);
+});
+
 test("marketing previews reject opted-out, excluded and unrelated samples", async (t) => {
   const { rows } = setup(t);
   for (const flag of [

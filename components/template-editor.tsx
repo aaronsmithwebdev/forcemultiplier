@@ -8,17 +8,29 @@ import type { MergeTag, TemplateContent } from "@templatical/types";
 import "@templatical/editor/style.css";
 import { api, Loading, Notice } from "./common";
 import { customizeTemplaticalEditor } from "./templatical-editor";
+import {
+  MergeTagHelp,
+  MergeTagPickerModal,
+  useMergeTagPicker,
+} from "./merge-tag-picker";
 
 export function TemplateEditor({ id }: { id: string }) {
   const container = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const {
+    request: mergeTagRequest,
+    bindContainer: bindMergeTagContainer,
+    requestTag: requestMergeTag,
+    close: closeMergeTagPicker,
+  } = useMergeTagPicker();
 
   useEffect(() => {
     if (!container.current) return;
     let cancelled = false;
     let editor: TemplaticalEditor | null = null;
     let stopIssueTooltips = () => {};
+    let stopMergeTagCapture = () => {};
 
     async function mount() {
       try {
@@ -36,7 +48,11 @@ export function TemplateEditor({ id }: { id: string }) {
         };
         const instance = await init({
           container: container.current,
-          mergeTags: { syntax: "liquid", tags },
+          mergeTags: {
+            syntax: "liquid",
+            tags,
+            onRequest: (context) => requestMergeTag(tags, context),
+          },
           media: templateMediaProvider(),
           lint: {},
           htmlBlockPreview: true,
@@ -64,6 +80,7 @@ export function TemplateEditor({ id }: { id: string }) {
           container.current!,
           instance,
         );
+        stopMergeTagCapture = bindMergeTagContainer(container.current!);
         await editor.load(id);
         if (!cancelled) setLoading(false);
       } catch (cause) {
@@ -78,9 +95,11 @@ export function TemplateEditor({ id }: { id: string }) {
     return () => {
       cancelled = true;
       stopIssueTooltips();
+      stopMergeTagCapture();
+      closeMergeTagPicker(null);
       editor?.unmount();
     };
-  }, [id]);
+  }, [bindMergeTagContainer, closeMergeTagPicker, id, requestMergeTag]);
 
   return (
     <div className="template-editor-page">
@@ -94,10 +113,15 @@ export function TemplateEditor({ id }: { id: string }) {
         </span>
       </div>
       <Notice message={error} />
+      <MergeTagHelp />
       <div className="template-editor-frame">
         {loading && <Loading />}
         <div ref={container} className="templatical-container" />
       </div>
+      <MergeTagPickerModal
+        request={mergeTagRequest}
+        onClose={closeMergeTagPicker}
+      />
     </div>
   );
 }
