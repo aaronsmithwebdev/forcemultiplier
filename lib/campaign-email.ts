@@ -2,6 +2,8 @@ import mjml2html from "mjml";
 import type { TemplateContent } from "@templatical/types";
 import { AppError } from "./errors";
 import { footerLayout } from "./email-layout";
+import { renderCustomBlockHtml } from "./custom-social-icons";
+import { appUrl } from "./security";
 
 export type CampaignEmailSettings = {
   subject: string;
@@ -30,7 +32,12 @@ export async function renderEmailHtml(
   layout?: TemplateContent,
 ) {
   const { renderToMjml } = await import("@templatical/renderer");
-  const mjml = await renderToMjml(content, { allowHtmlBlocks: true, layout });
+  const mjml = await renderToMjml(content, {
+    allowHtmlBlocks: true,
+    layout,
+    renderCustomBlock: async (block) =>
+      renderCustomBlockHtml(block, appUrl()) ?? "",
+  });
   const result = await mjml2html(mjml, { validationLevel: "strict" });
   if (result.errors.length)
     throw new AppError(

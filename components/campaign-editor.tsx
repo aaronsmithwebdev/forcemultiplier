@@ -13,6 +13,7 @@ import { FooterPicker, type FooterOption } from "./footer-picker";
 import { FooterPreview } from "./footer-preview";
 import { footerLayout } from "@/lib/email-layout";
 import { customizeTemplaticalEditor } from "./templatical-editor";
+import { TEMPLATICAL_CUSTOM_BLOCKS } from "@/lib/custom-social-icons";
 import {
   MergeTagHelp,
   MergeTagPickerModal,
@@ -95,6 +96,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
             onRequest: (context) => requestMergeTag(tags, context),
           },
           media: templateMediaProvider(),
+          customBlocks: TEMPLATICAL_CUSTOM_BLOCKS,
           templates: {
             load: async (campaignId) => {
               return campaignId === id

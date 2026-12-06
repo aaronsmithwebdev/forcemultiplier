@@ -8,6 +8,7 @@ import "@templatical/editor/style.css";
 import { api, Badge, Button, Loading, Notice } from "./common";
 import { templateMediaProvider } from "./template-media";
 import { customizeTemplaticalEditor } from "./templatical-editor";
+import { TEMPLATICAL_CUSTOM_BLOCKS } from "@/lib/custom-social-icons";
 
 export function FooterEditor({ id }: { id: string }) {
   const container = useRef<HTMLDivElement>(null);
@@ -29,6 +30,7 @@ export function FooterEditor({ id }: { id: string }) {
         const instance = await init({
           container: container.current,
           media: templateMediaProvider(),
+          customBlocks: TEMPLATICAL_CUSTOM_BLOCKS,
           lint: {},
           htmlBlockPreview: true,
           templateSettings: { fields: false },

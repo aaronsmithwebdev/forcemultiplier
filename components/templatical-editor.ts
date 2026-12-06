@@ -22,7 +22,7 @@ export function customizeTemplaticalEditor(
   // ponytail: Uses SDK markup until it exposes a canvas-stage width option.
   const style = document.createElement("style");
   style.textContent =
-    ".tpl-canvas-stage { width: fit-content !important; } .tpl-text-content span[data-merge-tag] { cursor: pointer; }";
+    ".tpl-canvas-stage { width: fit-content !important; } .tpl-text-content span[data-merge-tag] { cursor: pointer; } img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }";
   root.appendChild(style);
   let timer: ReturnType<typeof setTimeout> | undefined;
 

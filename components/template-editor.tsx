@@ -8,6 +8,7 @@ import type { MergeTag, TemplateContent } from "@templatical/types";
 import "@templatical/editor/style.css";
 import { api, Loading, Notice } from "./common";
 import { customizeTemplaticalEditor } from "./templatical-editor";
+import { TEMPLATICAL_CUSTOM_BLOCKS } from "@/lib/custom-social-icons";
 import {
   MergeTagHelp,
   MergeTagPickerModal,
@@ -54,6 +55,7 @@ export function TemplateEditor({ id }: { id: string }) {
             onRequest: (context) => requestMergeTag(tags, context),
           },
           media: templateMediaProvider(),
+          customBlocks: TEMPLATICAL_CUSTOM_BLOCKS,
           lint: {},
           htmlBlockPreview: true,
           templates,
