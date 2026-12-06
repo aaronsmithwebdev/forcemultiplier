@@ -184,9 +184,57 @@ export async function startImageBackup() {
   await db.archiveImageImport.upsert({
     where: { id: "constant-contact" },
     create: { accountId: archive.accountId, cutoff, mediaFolder: folder },
-    update: { status: "inventory", cursor: null, scanned: 0, error: null },
+    update: { status: "inventory", error: null },
   });
   return imageBackupState();
+}
+
+export async function inventoryArchiveEmails(
+  accountId: string,
+  mediaFolder: string,
+  emails: {
+    id: string;
+    sourceHtml: string | null;
+    previewHtml: string | null;
+  }[],
+) {
+  const references = new Map<string, Set<string>>();
+  for (const email of emails) {
+    const urls = new Set(
+      [email.sourceHtml, email.previewHtml].flatMap((html) =>
+        html ? [...rewriteArchiveImages(html).urls] : [],
+      ),
+    );
+    for (const url of urls) {
+      if (!references.has(url)) references.set(url, new Set());
+      references.get(url)!.add(email.id);
+    }
+  }
+  if (!references.size) return 0;
+  const values = [...references].map(([url, ids]) => {
+    const parsed = new URL(url);
+    const approved = ownedArchiveImage(parsed, mediaFolder);
+    return Prisma.sql`(${accountId}, ${url}, ${approved ? "pending" : "excluded"}, ${approved ? null : "Shared or external image; ownership needs review."}, ARRAY[${Prisma.join([...ids])}]::text[], CURRENT_TIMESTAMP)`;
+  });
+  await db.$executeRaw(Prisma.sql`
+    INSERT INTO "forcemultiplier"."ArchivedImage"
+      ("accountId", "url", "status", "error", "emailIds", "updatedAt")
+    VALUES ${Prisma.join(values)}
+    ON CONFLICT ("accountId", "url") DO UPDATE SET
+      "emailIds" = ARRAY(SELECT DISTINCT unnest("ArchivedImage"."emailIds" || EXCLUDED."emailIds")),
+      "status" = CASE
+        WHEN "ArchivedImage"."status" = 'excluded' AND EXCLUDED."status" = 'pending'
+          THEN 'pending'
+        ELSE "ArchivedImage"."status"
+      END,
+      "error" = CASE
+        WHEN "ArchivedImage"."status" = 'excluded' AND EXCLUDED."status" = 'pending'
+          THEN NULL
+        ELSE "ArchivedImage"."error"
+      END,
+      "updatedAt" = CURRENT_TIMESTAMP
+  `);
+  return references.size;
 }
 
 export async function imageBackupStep() {
@@ -214,43 +262,7 @@ export async function imageBackupStep() {
         ...(job.cursor ? { cursor: { id: job.cursor }, skip: 1 } : {}),
         select: { id: true, sourceHtml: true, previewHtml: true },
       });
-      const references = new Map<string, Set<string>>();
-      for (const email of emails) {
-        const urls = new Set(
-          [email.sourceHtml, email.previewHtml].flatMap((html) =>
-            html ? [...rewriteArchiveImages(html).urls] : [],
-          ),
-        );
-        for (const url of urls) {
-          if (!references.has(url)) references.set(url, new Set());
-          references.get(url)!.add(email.id);
-        }
-      }
-      if (references.size) {
-        const values = [...references].map(([url, ids]) => {
-          const parsed = new URL(url);
-          const approved = ownedArchiveImage(parsed, job.mediaFolder);
-          return Prisma.sql`(${job.accountId}, ${url}, ${approved ? "pending" : "excluded"}, ${approved ? null : "Shared or external image; ownership needs review."}, ARRAY[${Prisma.join([...ids])}]::text[], CURRENT_TIMESTAMP)`;
-        });
-        await db.$executeRaw(Prisma.sql`
-          INSERT INTO "forcemultiplier"."ArchivedImage"
-            ("accountId", "url", "status", "error", "emailIds", "updatedAt")
-          VALUES ${Prisma.join(values)}
-          ON CONFLICT ("accountId", "url") DO UPDATE SET
-            "emailIds" = ARRAY(SELECT DISTINCT unnest("ArchivedImage"."emailIds" || EXCLUDED."emailIds")),
-            "status" = CASE
-              WHEN "ArchivedImage"."status" = 'excluded' AND EXCLUDED."status" = 'pending'
-                THEN 'pending'
-              ELSE "ArchivedImage"."status"
-            END,
-            "error" = CASE
-              WHEN "ArchivedImage"."status" = 'excluded' AND EXCLUDED."status" = 'pending'
-                THEN NULL
-              ELSE "ArchivedImage"."error"
-            END,
-            "updatedAt" = CURRENT_TIMESTAMP
-        `);
-      }
+      await inventoryArchiveEmails(job.accountId, job.mediaFolder, emails);
       await db.archiveImageImport.update({
         where: { id: job.id },
         data: {

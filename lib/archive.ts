@@ -3,7 +3,10 @@ import { Prisma } from "@prisma/client";
 import { db } from "./db";
 import { AppError } from "./errors";
 import { connection, providerRequest } from "./providers";
-import { archiveImageUrl } from "./archive-image-import";
+import {
+  archiveImageUrl,
+  inventoryArchiveEmails,
+} from "./archive-image-import";
 import { rewriteArchiveImages } from "./archive-images";
 import {
   combineImportedParagraphs,
@@ -13,7 +16,10 @@ import {
 import { convertHtmlTemplate } from "@templatical/import-html";
 import { getDefaultFooter } from "./email-footers";
 
-const pageSize = 1;
+const pageSize = 50;
+const maxPagesPerStep = 10;
+const maxCampaignFetchesPerStep = 5;
+const stepBudgetMs = 15000;
 const selected = {
   id: true,
   campaignName: true,
@@ -53,6 +59,25 @@ export function completedSends(history: unknown) {
 
 export function retryableArchiveError(error: unknown) {
   return error instanceof AppError && error.status === 429;
+}
+
+export function parseArchiveTimestamp(value: unknown) {
+  if (typeof value !== "string" || !value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function shouldSkipArchivedCampaign(
+  existing: { createdAt: Date }[],
+  updatedAt: unknown,
+) {
+  if (!existing.length) return false;
+  const changedAt = parseArchiveTimestamp(updatedAt);
+  if (!changedAt) return true;
+  const latestArchivedAt = Math.max(
+    ...existing.map((row) => row.createdAt.getTime()),
+  );
+  return changedAt.getTime() <= latestArchivedAt;
 }
 
 export function shouldSkipArchivedEmail(
@@ -171,125 +196,275 @@ export async function archiveStep() {
       {},
       { externalId: current.accountId },
     );
-  try {
-    const path = current.cursor
-      ? archiveNextPath(current.cursor)
-      : `/v3/emails?limit=${pageSize}`;
-    const page = await call(path);
-    if (!Array.isArray(page.campaigns))
-      throw new AppError(
-        "Constant Contact returned an incomplete campaign page.",
-        502,
-      );
-    const next = page._links?.next?.href
-      ? archiveNextPath(page._links.next.href)
-      : null;
-    if (
-      (next && (!page.campaigns.length || next === path)) ||
-      page.campaigns.length > pageSize
-    )
-      throw new AppError(
-        "Constant Contact campaign pagination did not advance.",
-        502,
-      );
-    let updatedExisting = false;
-    const importCampaign = async (campaign: any) => {
-      if (typeof campaign.campaign_id !== "string" || !campaign.campaign_id)
-        throw new AppError(
-          "Constant Contact returned a campaign without an ID.",
-          502,
-        );
-      if (String(campaign.current_status).toLowerCase() !== "done") return;
-      const detail = await call(
-        `/v3/emails/${encodeURIComponent(campaign.campaign_id)}`,
-      );
-      if (!Array.isArray(detail.campaign_activities))
-        throw new AppError(
-          "Constant Contact returned incomplete campaign activities.",
-          502,
-        );
-      for (const item of detail.campaign_activities) {
-        if (item.role === "permalink") continue;
-        if (typeof item.campaign_activity_id !== "string")
-          throw new AppError(
-            "Constant Contact returned an activity without an ID.",
-            502,
-          );
-        const activityId = item.campaign_activity_id;
-        const path = `/v3/emails/activities/${encodeURIComponent(activityId)}`;
-        const sends = completedSends(await call(path + "/send_history"));
-        if (!sends.length) continue;
-        const dates = sends.map((send) => new Date(send.run_date));
-        if (dates.some((date) => Number.isNaN(date.getTime())))
-          throw new AppError(
-            "Constant Contact returned a send without a valid date.",
-            502,
-          );
-        const [activity, preview] = await Promise.all([
-          call(path + "?include=html_content,permalink_url"),
-          call(path + "/previews"),
-        ]);
-        const sourceHtml =
-          typeof activity.html_content === "string"
-            ? activity.html_content
-            : null;
-        const previewHtml =
-          typeof preview.preview_html_content === "string"
-            ? preview.preview_html_content
-            : null;
-        if (
-          Math.max(sourceHtml?.length || 0, previewHtml?.length || 0) > 2000000
-        )
-          throw new AppError(
-            "An archived email exceeds the 2 MB import limit.",
-            422,
-          );
-        const sourceHash = sourceHtml
-          ? createHash("sha256").update(sourceHtml).digest("hex")
-          : null;
-        const existing = await db.archivedEmail.findUnique({
-          where: {
-            accountId_activityId: { accountId: current.accountId, activityId },
-          },
-          select: { id: true, sourceHash: true, sourceHtml: true },
+  let cursor = current.cursor;
+  let scannedDelta = 0;
+  let fetchedCampaigns = 0;
+  let createdAny = false;
+  const updatedEmails: {
+    id: string;
+    sentAt: Date;
+    sourceHtml: string | null;
+    previewHtml: string | null;
+  }[] = [];
+  let completed = false;
+  const startedAt = Date.now();
+  const syncArchiveImages = async () => {
+    if (!createdAny && !updatedEmails.length) return;
+    try {
+      if (updatedEmails.length) {
+        const imageJob = await db.archiveImageImport.findUnique({
+          where: { id: "constant-contact" },
         });
-        if (shouldSkipArchivedEmail(existing, sourceHash)) continue;
-        const data = {
-          accountId: current.accountId,
-          campaignId: campaign.campaign_id,
-          activityId,
-          role: item.role || "email",
-          campaignType: campaign.type || "UNKNOWN",
-          campaignName: campaign.name || "Untitled campaign",
-          subject: String(activity.subject || preview.subject || ""),
-          preheader: activity.preheader || preview.preheader || null,
-          fromName: activity.from_name || null,
-          fromEmail: activity.from_email || null,
-          sentAt: new Date(Math.min(...dates.map((date) => date.getTime()))),
-          sendCount: sends.reduce(
-            (count, send) => count + (Number(send.count) || 0),
-            0,
-          ),
-          sourceHtml,
-          previewHtml,
-          previewText:
-            typeof preview.preview_text_content === "string"
-              ? preview.preview_text_content
-              : null,
-          permalink: activity.permalink_url || null,
-          sourceHash,
-          warning:
-            !sourceHtml || !previewHtml
-              ? "Source or preview HTML is missing."
-              : null,
-        };
-        if (existing) {
-          await db.archivedEmail.update({ where: { id: existing.id }, data });
-          updatedExisting = true;
-        } else await db.archivedEmail.create({ data });
+        if (imageJob && imageJob.accountId === current.accountId) {
+          const eligible = updatedEmails.filter(
+            (email) => email.sentAt >= imageJob.cutoff,
+          );
+          const found = eligible.length
+            ? await inventoryArchiveEmails(
+                current.accountId,
+                imageJob.mediaFolder,
+                eligible,
+              )
+            : 0;
+          if (found && imageJob.status === "completed")
+            await db.archiveImageImport.updateMany({
+              where: {
+                id: "constant-contact",
+                accountId: current.accountId,
+                status: "completed",
+              },
+              data: { status: "copying" },
+            });
+        }
       }
-    };
-    for (const campaign of page.campaigns) await importCampaign(campaign);
+      if (createdAny)
+        await db.archiveImageImport.updateMany({
+          where: {
+            id: "constant-contact",
+            accountId: current.accountId,
+            status: { in: ["copying", "completed"] },
+          },
+          data: { status: "inventory" },
+        });
+    } catch {
+      // The archive is committed; image inventory can be resumed separately.
+    }
+  };
+  try {
+    for (let pageIndex = 0; pageIndex < maxPagesPerStep; pageIndex++) {
+      if (
+        pageIndex > 0 &&
+        (fetchedCampaigns >= maxCampaignFetchesPerStep ||
+          Date.now() - startedAt >= stepBudgetMs)
+      )
+        break;
+      const path = cursor
+        ? archiveNextPath(cursor)
+        : `/v3/emails?limit=${pageSize}`;
+      const page = await call(path);
+      if (!Array.isArray(page.campaigns))
+        throw new AppError(
+          "Constant Contact returned an incomplete campaign page.",
+          502,
+        );
+      const next = page._links?.next?.href
+        ? archiveNextPath(page._links.next.href)
+        : null;
+      if (
+        (next && (!page.campaigns.length || next === path)) ||
+        page.campaigns.length > pageSize
+      )
+        throw new AppError(
+          "Constant Contact campaign pagination did not advance.",
+          502,
+        );
+      for (const campaign of page.campaigns) {
+        if (typeof campaign.campaign_id !== "string" || !campaign.campaign_id)
+          throw new AppError(
+            "Constant Contact returned a campaign without an ID.",
+            502,
+          );
+      }
+      const doneCampaignIds: string[] = [
+        ...new Set<string>(
+          page.campaigns
+            .filter(
+              (campaign: any) =>
+                String(campaign.current_status).toLowerCase() === "done",
+            )
+            .map((campaign: any) => campaign.campaign_id as string),
+        ),
+      ];
+      const existingByCampaign = new Map<string, { createdAt: Date }[]>();
+      if (doneCampaignIds.length) {
+        const rows = await db.archivedEmail.findMany({
+          where: {
+            accountId: current.accountId,
+            campaignId: { in: doneCampaignIds },
+          },
+          select: { campaignId: true, createdAt: true },
+        });
+        for (const row of rows) {
+          const list = existingByCampaign.get(row.campaignId);
+          if (list) list.push(row);
+          else existingByCampaign.set(row.campaignId, [row]);
+        }
+      }
+      let persistedOnPage = 0;
+      let finishedPage = true;
+      for (const campaign of page.campaigns) {
+        if (String(campaign.current_status).toLowerCase() !== "done") continue;
+        if (
+          shouldSkipArchivedCampaign(
+            existingByCampaign.get(campaign.campaign_id) || [],
+            campaign.updated_at,
+          )
+        )
+          continue;
+        if (
+          persistedOnPage > 0 &&
+          (fetchedCampaigns >= maxCampaignFetchesPerStep ||
+            Date.now() - startedAt >= stepBudgetMs)
+        ) {
+          finishedPage = false;
+          break;
+        }
+        fetchedCampaigns++;
+        const changedAt = parseArchiveTimestamp(campaign.updated_at);
+        const syncedAt = changedAt
+          ? new Date(Math.max(Date.now(), changedAt.getTime()))
+          : new Date();
+        const detail = await call(
+          `/v3/emails/${encodeURIComponent(campaign.campaign_id)}`,
+        );
+        if (!Array.isArray(detail.campaign_activities))
+          throw new AppError(
+            "Constant Contact returned incomplete campaign activities.",
+            502,
+          );
+        for (const item of detail.campaign_activities) {
+          if (item.role === "permalink") continue;
+          if (typeof item.campaign_activity_id !== "string")
+            throw new AppError(
+              "Constant Contact returned an activity without an ID.",
+              502,
+            );
+          const activityId = item.campaign_activity_id;
+          const activityPath = `/v3/emails/activities/${encodeURIComponent(activityId)}`;
+          const sends = completedSends(
+            await call(activityPath + "/send_history"),
+          );
+          if (!sends.length) continue;
+          const dates = sends.map((send) => new Date(send.run_date));
+          if (dates.some((date) => Number.isNaN(date.getTime())))
+            throw new AppError(
+              "Constant Contact returned a send without a valid date.",
+              502,
+            );
+          const [activity, preview] = await Promise.all([
+            call(activityPath + "?include=html_content,permalink_url"),
+            call(activityPath + "/previews"),
+          ]);
+          const sourceHtml =
+            typeof activity.html_content === "string"
+              ? activity.html_content
+              : null;
+          const previewHtml =
+            typeof preview.preview_html_content === "string"
+              ? preview.preview_html_content
+              : null;
+          if (
+            Math.max(sourceHtml?.length || 0, previewHtml?.length || 0) >
+            2000000
+          )
+            throw new AppError(
+              "An archived email exceeds the 2 MB import limit.",
+              422,
+            );
+          const sourceHash = sourceHtml
+            ? createHash("sha256").update(sourceHtml).digest("hex")
+            : null;
+          const existing = await db.archivedEmail.findUnique({
+            where: {
+              accountId_activityId: {
+                accountId: current.accountId,
+                activityId,
+              },
+            },
+            select: {
+              id: true,
+              sourceHash: true,
+              sourceHtml: true,
+              createdAt: true,
+            },
+          });
+          if (shouldSkipArchivedEmail(existing, sourceHash)) {
+            if (
+              existing &&
+              changedAt &&
+              changedAt.getTime() > existing.createdAt.getTime()
+            ) {
+              await db.archivedEmail.update({
+                where: { id: existing.id },
+                data: { createdAt: syncedAt },
+              });
+              persistedOnPage++;
+            }
+            continue;
+          }
+          const data = {
+            accountId: current.accountId,
+            campaignId: campaign.campaign_id,
+            activityId,
+            role: item.role || "email",
+            campaignType: campaign.type || "UNKNOWN",
+            campaignName: campaign.name || "Untitled campaign",
+            subject: String(activity.subject || preview.subject || ""),
+            preheader: activity.preheader || preview.preheader || null,
+            fromName: activity.from_name || null,
+            fromEmail: activity.from_email || null,
+            sentAt: new Date(Math.min(...dates.map((date) => date.getTime()))),
+            sendCount: sends.reduce(
+              (count, send) => count + (Number(send.count) || 0),
+              0,
+            ),
+            sourceHtml,
+            previewHtml,
+            previewText:
+              typeof preview.preview_text_content === "string"
+                ? preview.preview_text_content
+                : null,
+            permalink: activity.permalink_url || null,
+            sourceHash,
+            warning:
+              !sourceHtml || !previewHtml
+                ? "Source or preview HTML is missing."
+                : null,
+            createdAt: syncedAt,
+          };
+          if (existing) {
+            await db.archivedEmail.update({ where: { id: existing.id }, data });
+            updatedEmails.push({
+              id: existing.id,
+              sentAt: data.sentAt,
+              sourceHtml,
+              previewHtml,
+            });
+          } else {
+            await db.archivedEmail.create({ data });
+            createdAny = true;
+          }
+          persistedOnPage++;
+        }
+      }
+      if (!finishedPage) break;
+      cursor = next;
+      scannedDelta += page.campaigns.length;
+      if (!next) {
+        completed = true;
+        break;
+      }
+    }
     const stored = await db.archivedEmail.count({
       where: { accountId: current.accountId },
     });
@@ -302,45 +477,28 @@ export async function archiveStep() {
     const updated = await db.archiveImport.updateMany({
       where: { id: current.id, leaseUntil: lease },
       data: {
-        cursor: next,
-        scanned: { increment: page.campaigns.length },
+        cursor,
+        ...(scannedDelta ? { scanned: { increment: scannedDelta } } : {}),
         stored,
         missing,
-        status: next ? "running" : "completed",
-        finishedAt: next ? null : new Date(),
+        status: completed ? "completed" : "running",
+        finishedAt: completed ? new Date() : null,
         leaseUntil: null,
       },
     });
     if (!updated.count)
       throw new AppError("Archive import lease expired; retry the page.", 409);
-    // Rescan images as the archive grows, including its final partial page or updated emails.
-    if (
-      updatedExisting ||
-      !next ||
-      Math.floor((current.scanned + page.campaigns.length) / 50) >
-        Math.floor(current.scanned / 50)
-    ) {
-      try {
-        await db.archiveImageImport.updateMany({
-          where: {
-            id: "constant-contact",
-            accountId: current.accountId,
-            status: { in: ["copying", "completed"] },
-          },
-          data: updatedExisting
-            ? { status: "inventory", cursor: null, scanned: 0 }
-            : { status: "inventory" },
-        });
-      } catch {
-        // The archive is committed; image inventory can be resumed separately.
-      }
-    }
+    // Inventory images only for newly imported or updated emails.
+    await syncArchiveImages();
     return db.archiveImport.findUnique({ where: { id: current.id } });
   } catch (error) {
+    await syncArchiveImages();
     const retry = retryableArchiveError(error);
     await db.archiveImport.updateMany({
       where: { id: current.id, leaseUntil: lease },
       data: {
+        cursor,
+        ...(scannedDelta ? { scanned: { increment: scannedDelta } } : {}),
         status: retry ? "pending" : "paused",
         error: retry
           ? null
