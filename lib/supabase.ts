@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { NextResponse, type NextRequest } from "next/server";
 import { AppError } from "./errors";
@@ -12,6 +13,29 @@ function config() {
       503,
     );
   return { url, key };
+}
+
+export function hasSupabaseAdmin() {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+    process.env.SUPABASE_SECRET_KEY?.trim(),
+  );
+}
+
+export function supabaseAdmin() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const secretKey = process.env.SUPABASE_SECRET_KEY?.trim();
+  if (!url || !secretKey)
+    throw new AppError(
+      "User management requires NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY in the server environment.",
+      503,
+    );
+  return createClient(url, secretKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
 }
 
 export async function supabase() {
@@ -55,4 +79,30 @@ export async function refreshAuth(request: NextRequest) {
   });
   await client.auth.getClaims();
   return response;
+}
+
+export function supabaseForRoute(request: NextRequest) {
+  const { url, key } = config();
+  const pending: {
+    name: string;
+    value: string;
+    options?: Parameters<NextResponse["cookies"]["set"]>[2];
+  }[] = [];
+  const client = createServerClient(url, key, {
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll(values) {
+        values.forEach((cookie) => pending.push(cookie));
+      },
+    },
+  });
+  return {
+    client,
+    applyCookies(response: NextResponse) {
+      for (const { name, value, options } of pending) {
+        response.cookies.set(name, value, options);
+      }
+      return response;
+    },
+  };
 }

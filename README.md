@@ -4,7 +4,7 @@ A private workspace growing into a complete Constant Contact replacement: Salesf
 
 ## Available now
 
-- Supabase Auth sign-in using users managed in the Supabase dashboard.
+- Invite-only Supabase Auth sign-in with email/password, password reset, optional Google and Microsoft SSO, Admin/Member roles, in-app user management (**Workspace → Users**), and self-service profile/password controls (**Account**).
 - Separate Salesforce and Constant Contact connection settings, OAuth callbacks, encrypted credentials, automatic token refresh, connection testing, and disconnect/reconnect.
 - Audiences from Contact SOQL queries, Contact list views, Salesforce Campaign members, and supported standard Contacts report filters.
 - An optional, private Salesforce Contact mirror that incrementally copies core identity and opt-out fields plus selected Contact fields, with field-based exclusions and removal of newly excluded rows. It does not affect current audiences or sends. See [the mirror runbook](docs/salesforce-contact-mirror.md).
@@ -54,14 +54,16 @@ npm run dev
 
 `npm run setup` generates a missing encryption key and targets the `forcemultiplier` PostgreSQL schema. It preserves existing keys. Back up `APP_ENCRYPTION_KEY`: replacing it makes saved app secrets and tokens unreadable. Provider application keys are entered in Connections and stored encrypted in the database; legacy `SALESFORCE_CLIENT_*` environment variables are unused.
 
-### Supabase Auth
+### Supabase Auth & User Management
 
 1. In the Supabase project, click **Connect**, choose the Next.js app/framework view, and copy the **Project URL** and **Publishable key** into `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `.env`.
-2. Open **Authentication → Users**, choose **Add user**, and create or invite the trusted user who will administer this workspace.
-3. Open the Authentication configuration and turn off **Allow new users to sign up**. The app has no signup screen, but disabling it also closes the public Auth signup endpoint.
-4. Restart `npm run dev`, then sign in at `http://localhost:3000`.
+2. Copy the server-only **Secret key** (`sb_secret_...`) from **Supabase → Settings → API Keys** into `SUPABASE_SECRET_KEY` in `.env` and Vercel Environment Variables. Keep it server-only; never expose it with a `NEXT_PUBLIC_` prefix.
+3. Open **Authentication → Users**, choose **Add user**, and create the initial trusted user (or use your existing user). The first authenticated user to sign in is automatically bootstrapped as the workspace **Admin**.
+4. Open **Authentication → Sign In / Providers** and turn off **Allow new users to sign up**. ForceMultiplier also enforces an invite-only `WorkspaceUser` allowlist on the server so uninvited password or SSO logins cannot access the workspace.
+5. After signing in as an Admin, open **Workspace → Users** to invite additional staff as **Admin** (manages Users, Connections, and Settings) or **Member** (manages Audiences, Templates, Campaigns, Preferences, and Suppressions), resend invite/reset links, disable/reactivate accounts, or remove users. Invite and password-reset emails are sent via your verified Resend domain when `RESEND_API_KEY` is configured, and admins also receive a copyable one-time link.
+6. To enable **Google** or **Microsoft (Azure)** SSO, enable the provider in **Supabase → Authentication → Sign In / Providers** and add `${APP_URL}/auth/callback` to **Authentication → URL Configuration → Redirect URLs** (for both local and hosted URLs). Set `AUTH_SSO_PROVIDERS` (default `google,azure`) to control which SSO buttons appear on `/login`.
 
-Use only the publishable key (normally `sb_publishable_...`). A Supabase secret or legacy service-role key is unnecessary and must not be exposed to this app. For Vercel, add the same two Auth variables plus `DATABASE_URL`, `DIRECT_URL`, `APP_ENCRYPTION_KEY`, `CRON_SECRET`, and the hosted HTTPS `APP_URL` under the project’s Environment Variables. Redeploy after changing them.
+For Vercel, add `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL`, `DIRECT_URL`, `APP_ENCRYPTION_KEY`, `CRON_SECRET`, and the hosted HTTPS `APP_URL` under the project’s Environment Variables. Redeploy after changing them.
 
 ## Connect Salesforce
 
@@ -195,7 +197,7 @@ Current limits: 30 additional fields, four parent relationship hops, Contact rec
 - The old `public` tables and their data remain as a rollback/reference archive. This app neither uses nor migrates their rows or old OAuth tokens.
 - Vercel runs `npm run db:deploy` before each build, applying checked-in migrations through Prisma's production-safe deploy command. For other hosts, run it during deployment. It checks both URLs target the private schema. Do not run `prisma migrate reset` on the existing project.
 - OAuth state is session-bound, expires, and is consumed once. Tokens/client secrets are encrypted with AES-256-GCM. Mutations require the configured origin. Token refresh, pull processing, deliveries, and scheduled runs use database leases.
-- The app is a single-workspace deployment. Every enabled Supabase Auth user can administer it, so keep public signup disabled and create only trusted users.
+- The app is an invite-only single-workspace deployment with **Admin** and **Member** roles. Keep public signup disabled in Supabase and manage users from **Workspace → Users**.
 - Pull snapshots are retained until a future retention feature is added. Monitor database size during large repeated pulls.
 - A hosted deployment needs HTTPS `APP_URL`, persistent environment secrets, exact hosted OAuth callbacks, and a Node runtime. The included Vercel Cron job requires a Pro plan for its once-per-minute frequency and a Production `CRON_SECRET` environment variable.
 

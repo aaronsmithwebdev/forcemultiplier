@@ -18,51 +18,82 @@ const primaryLinks = [
   ["/audiences", "Audiences", UsersRound],
   ["/campaigns", "Campaigns", Send],
 ] as const;
-const groups = [
-  {
-    label: "Audience data",
-    icon: Database,
-    links: [
-      ["/events", "Funraisin events"],
-      ["/lists", "Constant Contact lists"],
-      ["/activity", "Pull history"],
-    ],
-  },
-  {
-    label: "Email tools",
-    icon: Mail,
-    links: [
-      ["/templates", "Email templates"],
-      ["/footers", "Email footers"],
-      ["/archive", "Email archive"],
-    ],
-  },
-  {
-    label: "Contact controls",
-    icon: ShieldCheck,
-    links: [
-      ["/preferences", "Preferences"],
-      ["/suppressions", "Suppressions"],
-      ["/resubscriptions", "Resubscriptions"],
-    ],
-  },
-  {
-    label: "Workspace",
-    icon: Settings,
-    links: [
-      ["/connections", "Connections"],
-      ["/settings", "Settings"],
-    ],
-  },
-] as const;
+
+type NavGroup = {
+  label: string;
+  icon: typeof Database;
+  links: readonly (readonly [string, string])[];
+};
+
+function navGroups(role: "admin" | "member"): NavGroup[] {
+  return [
+    {
+      label: "Audience data",
+      icon: Database,
+      links: [
+        ["/events", "Funraisin events"],
+        ["/lists", "Constant Contact lists"],
+        ["/activity", "Pull history"],
+      ],
+    },
+    {
+      label: "Email tools",
+      icon: Mail,
+      links: [
+        ["/templates", "Email templates"],
+        ["/footers", "Email footers"],
+        ["/archive", "Email archive"],
+      ],
+    },
+    {
+      label: "Contact controls",
+      icon: ShieldCheck,
+      links: [
+        ["/preferences", "Preferences"],
+        ["/suppressions", "Suppressions"],
+        ["/resubscriptions", "Resubscriptions"],
+      ],
+    },
+    {
+      label: "Workspace",
+      icon: Settings,
+      links:
+        role === "admin"
+          ? [
+              ["/users", "Users"],
+              ["/connections", "Connections"],
+              ["/settings", "Settings"],
+              ["/account", "Account"],
+            ]
+          : [["/account", "Account"]],
+    },
+  ];
+}
+
 export function Shell({
   children,
   email,
+  name = "",
+  role = "admin",
 }: {
   children: React.ReactNode;
   email: string;
+  name?: string;
+  role?: "admin" | "member";
 }) {
   const pathname = usePathname();
+  const groups = navGroups(role);
+  const displayLabel = name.trim() || email;
+  const avatarLetter = (name.trim() || email)[0]?.toUpperCase() || "?";
+
+  async function handleSignOut() {
+    try {
+      await api("auth/logout", "POST");
+    } finally {
+      window.location.assign("/login");
+    }
+  }
+
   return (
     <div className="workspace">
       <aside className="sidebar">
@@ -78,13 +109,7 @@ export function Shell({
           <button
             className="mobile-signout"
             aria-label="Sign out"
-            onClick={async () => {
-              try {
-                await api("auth/logout", "POST");
-              } finally {
-                window.location.assign("/login");
-              }
-            }}
+            onClick={() => void handleSignOut()}
           >
             <LogOut size={15} />
           </button>
@@ -133,21 +158,23 @@ export function Shell({
           })}
         </nav>
         <div className="sidebar-bottom">
-          <button
-            className="signout"
-            onClick={async () => {
-              try {
-                await api("auth/logout", "POST");
-                window.location.assign("/login");
-              } catch {
-                window.location.assign("/login");
-              }
-            }}
-          >
-            <span className="avatar">{email[0]?.toUpperCase()}</span>
-            <span>{email}</span>
-            <LogOut size={16} />
-          </button>
+          <div className="sidebar-account">
+            <Link href="/account" className="sidebar-account-link">
+              <span className="avatar">{avatarLetter}</span>
+              <span className="sidebar-account-meta">
+                <span>{displayLabel}</span>
+                <small>{role === "admin" ? "Admin" : "Member"}</small>
+              </span>
+            </Link>
+            <button
+              className="signout-icon"
+              aria-label="Sign out"
+              title="Sign out"
+              onClick={() => void handleSignOut()}
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </aside>
       <div className="main-shell">

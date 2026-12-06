@@ -47,7 +47,24 @@ import {
   setContactMirrorFields,
 } from "@/lib/contact-mirror";
 import { AppError, publicError } from "@/lib/errors";
-import { login, logout, requireSession } from "@/lib/auth";
+import {
+  changeOwnPassword,
+  completePasswordReset,
+  login,
+  logout,
+  requireSession,
+  startSsoLogin,
+  updateOwnProfile,
+  type WorkspaceSession,
+} from "@/lib/auth";
+import {
+  deleteUser,
+  inviteUser,
+  listUsers,
+  requestPasswordReset,
+  resendUserInvite,
+  updateUser,
+} from "@/lib/users";
 import { appUrl, checkOrigin, encrypt, salesforceHost } from "@/lib/security";
 import {
   callbackUrl,
@@ -311,10 +328,98 @@ async function handle(
     if (method !== "GET") checkOrigin(request);
     if (key === "auth/login" && method === "POST") {
       const data = credentials.parse(await body(request));
-      await login(data.email, data.password);
-      return json({ ok: true });
+      const signedIn = await login(data.email, data.password);
+      return json({
+        ok: true,
+        role: signedIn.role,
+        redirectTo: signedIn.role === "admin" ? "/connections" : "/audiences",
+      });
+    }
+    if (key === "auth/oauth" && method === "POST") {
+      const data = z
+        .object({ provider: z.enum(["google", "azure"]) })
+        .parse(await body(request));
+      return json({ url: await startSsoLogin(data.provider) });
+    }
+    if (key === "auth/forgot-password" && method === "POST") {
+      const data = z
+        .object({
+          email: z
+            .email()
+            .max(254)
+            .transform((v) => v.toLowerCase().trim()),
+        })
+        .parse(await body(request));
+      return json(await requestPasswordReset(data.email));
     }
     const user = await requireSession();
+    const ensureAdmin = (actor: WorkspaceSession) => {
+      if (actor.role !== "admin")
+        throw new AppError("Admin access is required.", 403);
+    };
+    if (key === "auth/reset-password" && method === "POST") {
+      const data = z
+        .object({
+          password: z.string().min(10).max(128),
+          name: z.string().trim().max(120).optional(),
+        })
+        .parse(await body(request));
+      return json(await completePasswordReset(data.password, data.name));
+    }
+    if (key === "account" && method === "GET") return json(user);
+    if (key === "account" && method === "PATCH") {
+      const data = z
+        .object({ name: z.string().trim().max(120) })
+        .parse(await body(request));
+      return json(await updateOwnProfile(data.name));
+    }
+    if (key === "account/password" && method === "POST") {
+      const data = z
+        .object({
+          currentPassword: z.string().min(1).max(128),
+          newPassword: z.string().min(10).max(128),
+        })
+        .parse(await body(request));
+      return json(
+        await changeOwnPassword(data.currentPassword, data.newPassword),
+      );
+    }
+    if (key === "users" && method === "GET") {
+      ensureAdmin(user);
+      return json(await listUsers(user));
+    }
+    if (key === "users/invite" && method === "POST") {
+      ensureAdmin(user);
+      const data = z
+        .object({
+          email: z
+            .email()
+            .max(254)
+            .transform((v) => v.toLowerCase().trim()),
+          name: z.string().trim().max(120).default(""),
+          role: z.enum(["admin", "member"]).default("member"),
+        })
+        .parse(await body(request));
+      return json(await inviteUser({ ...data, actor: user }), 201);
+    }
+    if (p[0] === "users" && p[1]) {
+      ensureAdmin(user);
+      const id = z.string().min(1).max(100).parse(p[1]);
+      if (p[2] === "resend-invite" && method === "POST")
+        return json(await resendUserInvite(id, user));
+      if (p.length === 2 && method === "PATCH") {
+        const data = z
+          .object({
+            name: z.string().trim().max(120).optional(),
+            role: z.enum(["admin", "member"]).optional(),
+            status: z.enum(["active", "disabled"]).optional(),
+          })
+          .parse(await body(request));
+        return json(await updateUser(id, data, user));
+      }
+      if (p.length === 2 && method === "DELETE")
+        return json(await deleteUser(id, user));
+    }
     const templateContent = z
       .object({
         blocks: z.array(z.unknown()).max(1000),
@@ -860,9 +965,12 @@ async function handle(
     }
     if (key === "resend/status" && method === "GET")
       return json(await resendStatus());
-    if (key === "settings" && method === "GET")
+    if (key === "settings" && method === "GET") {
+      ensureAdmin(user);
       return json(await resendRetentionState());
+    }
     if (key === "settings" && method === "PUT") {
+      ensureAdmin(user);
       const data = z
         .object({
           businessName: singleLine(120).nullable().optional(),
@@ -983,6 +1091,7 @@ async function handle(
       return json({ ok: true });
     }
     if (p[0] === "oauth" && isProvider(p[1])) {
+      ensureAdmin(user);
       const provider = p[1];
       if (p[2] === "start" && method === "POST")
         return json({ url: await startOAuth(provider, user.id) });
@@ -1031,18 +1140,21 @@ async function handle(
     if (key === "contact-mirror" && method === "GET")
       return json(await contactMirrorState());
     if (key === "contact-mirror" && method === "PUT") {
+      ensureAdmin(user);
       const { enabled } = z
         .object({ enabled: z.boolean() })
         .parse(await body(request));
       return json(await setContactMirrorEnabled(enabled, user.id));
     }
     if (key === "contact-mirror/fields" && method === "PUT") {
+      ensureAdmin(user);
       const { fields } = z
         .object({ fields: z.array(z.string().max(100)).max(30) })
         .parse(await body(request));
       return json(await setContactMirrorFields(fields));
     }
     if (key === "contact-mirror/field-import" && method === "POST") {
+      ensureAdmin(user);
       const { id, rows, acceptMissing } = z
         .object({
           id: z.string().uuid(),
@@ -1057,16 +1169,22 @@ async function handle(
       return json(await importMirrorFields(id, rows, acceptMissing));
     }
     if (key === "contact-mirror/exclusions" && method === "PUT") {
+      ensureAdmin(user);
       const { rules } = z
         .object({ rules: z.unknown() })
         .parse(await body(request));
       return json(await setContactMirrorExclusions(rules));
     }
-    if (key === "contact-mirror/rebuild" && method === "POST")
+    if (key === "contact-mirror/rebuild" && method === "POST") {
+      ensureAdmin(user);
       return json(await rebuildContactMirror());
-    if (key === "contact-mirror/step" && method === "POST")
+    }
+    if (key === "contact-mirror/step" && method === "POST") {
+      ensureAdmin(user);
       return json(await runContactMirrorStep());
+    }
     if (key === "unsubscribe-sync" && method === "PUT") {
+      ensureAdmin(user);
       const data = z
         .object({
           enabled: z.boolean(),
@@ -1075,11 +1193,16 @@ async function handle(
         .parse(await body(request));
       return json(await setUnsubscribeSync(data.enabled, data.includeExisting));
     }
-    if (key === "unsubscribe-sync/run" && method === "POST")
+    if (key === "unsubscribe-sync/run" && method === "POST") {
+      ensureAdmin(user);
       return json(await runUnsubscribeSync());
-    if (key === "unsubscribe-sync/retry" && method === "POST")
+    }
+    if (key === "unsubscribe-sync/retry" && method === "POST") {
+      ensureAdmin(user);
       return json(await retryUnsubscribeEvents());
+    }
     if (p[0] === "connections" && isProvider(p[1])) {
+      ensureAdmin(user);
       const provider = p[1];
       if (method === "PUT") {
         const data = z
@@ -1194,6 +1317,7 @@ async function handle(
     if (key === "funraisin/sync" && method === "GET")
       return json(await funraisinSyncState());
     if (key === "funraisin/sync" && method === "PUT") {
+      ensureAdmin(user);
       const data = z
         .object({ currentYearOnly: z.boolean() })
         .parse(await body(request));

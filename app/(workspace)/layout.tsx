@@ -18,7 +18,9 @@ export default async function Workspace({
   });
   return (
     <TimeZoneProvider initialTimeZone={settings?.timeZone ?? defaultTimeZone}>
-      <Shell email={user.email ?? "Supabase user"}>{children}</Shell>
+      <Shell email={user.email} name={user.name} role={user.role}>
+        {children}
+      </Shell>
     </TimeZoneProvider>
   );
 }

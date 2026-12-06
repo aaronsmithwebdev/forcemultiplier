@@ -1,4 +1,19 @@
+import { session } from "@/lib/auth";
+import { Empty, Heading } from "@/components/common";
 import { Connections } from "@/components/connections";
-export default function Page() {
+
+export default async function Page() {
+  const user = await session();
+  if (user?.role !== "admin") {
+    return (
+      <>
+        <Heading title="Connections" />
+        <Empty
+          title="Admin access required"
+          description="Only workspace admins can manage Salesforce, Constant Contact, Resend, and Funraisin connections."
+        />
+      </>
+    );
+  }
   return <Connections />;
 }

@@ -5,18 +5,22 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import { Shell } from "../components/shell";
 
-function navigationAt(pathname: string) {
+function navigationAt(pathname: string, role: "admin" | "member" = "admin") {
   return renderToStaticMarkup(
     React.createElement(
       PathnameContext.Provider,
       { value: pathname },
-      React.createElement(Shell, { email: "test@example.com", children: null }),
+      React.createElement(Shell, {
+        email: "test@example.com",
+        role,
+        children: null,
+      }),
     ),
   );
 }
 
-test("sidebar keeps every destination and opens the active section", () => {
-  const html = navigationAt("/preferences");
+test("sidebar keeps every destination for admins and opens the active section", () => {
+  const html = navigationAt("/preferences", "admin");
   for (const href of [
     "/audiences",
     "/campaigns",
@@ -29,8 +33,10 @@ test("sidebar keeps every destination and opens the active section", () => {
     "/preferences",
     "/suppressions",
     "/resubscriptions",
+    "/users",
     "/connections",
     "/settings",
+    "/account",
   ]) {
     assert.ok(html.includes(`href="${href}"`), `${href} is missing`);
   }
@@ -41,7 +47,16 @@ test("sidebar keeps every destination and opens the active section", () => {
   );
   assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);
 
-  const campaign = navigationAt("/campaigns/example/design");
+  const campaign = navigationAt("/campaigns/example/design", "admin");
   assert.match(campaign, /aria-current="page" href="\/campaigns"/);
   assert.doesNotMatch(campaign, /<details[^>]* open=""/);
+});
+
+test("sidebar hides admin-only destinations from members", () => {
+  const html = navigationAt("/audiences", "member");
+  assert.ok(html.includes('href="/audiences"'));
+  assert.ok(html.includes('href="/account"'));
+  assert.ok(!html.includes('href="/users"'));
+  assert.ok(!html.includes('href="/connections"'));
+  assert.ok(!html.includes('href="/settings"'));
 });

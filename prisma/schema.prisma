@@ -929,3 +929,21 @@ model AudienceImport {
   @@index([orgId, createdAt])
   @@schema("forcemultiplier")
 }
+
+model WorkspaceUser {
+  id             String    @id @default(cuid())
+  supabaseUserId String?   @unique
+  email          String    @unique
+  name           String    @default("")
+  role           String    @default("member")
+  status         String    @default("invited")
+  invitedBy      String?
+  invitedAt      DateTime?
+  lastSignInAt   DateTime?
+  disabledAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, role])
+  @@schema("forcemultiplier")
+}
