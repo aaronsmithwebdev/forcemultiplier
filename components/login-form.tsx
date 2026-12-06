@@ -105,7 +105,7 @@ export function LoginForm({
             <span className="brand-symbol">
               <Layers3 size={23} />
             </span>
-            ForceMultiplier
+            MitoNews
           </div>
           <h1>Sign in</h1>
           <Notice message={error} />

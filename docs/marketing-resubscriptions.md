@@ -1,6 +1,6 @@
 # Audited marketing resubscriptions
 
-The **Marketing resubscriptions** screen records a staff-assisted, explicit request from the person and reconciles ForceMultiplier, Salesforce and Resend. It restores **all workspace marketing across brands**. Do not use it for consent limited to one brand or list. A donation, registration, imported record or cleared Salesforce checkbox is not sufficient evidence.
+The **Marketing resubscriptions** screen records a staff-assisted, explicit request from the person and reconciles MitoNews, Salesforce and Resend. It restores **all workspace marketing across brands**. Do not use it for consent limited to one brand or list. A donation, registration, imported record or cleared Salesforce checkbox is not sufficient evidence.
 
 The older Constant Contact tool remains under a separate, collapsed legacy section. This workflow does not change Constant Contact permissions or list memberships. Disable legacy Constant Contact unsubscribe writeback and let its worker finish before using the new workflow.
 
@@ -64,7 +64,7 @@ Local delivery blocks, explicit campaign exclusions and Resend delivery suppress
 
 Salesforce, Resend and this database do not provide a shared transaction. Resend's documented contact-update API has no conditional-write parameter. A provider-side unsubscribe can occur between a read and a write, and webhook delivery or Salesforce scanning can be delayed. The implementation blocks on every newer opt-out it has observed, rechecks before release, and retains the campaign's final suppression gate; it cannot promise instantaneous knowledge of an external change or recall a broadcast already submitted to Resend.
 
-Do not send independently through provider dashboards while a consent request is partially reconciled: ForceMultiplier's local hold only controls ForceMultiplier sends. New integrations must preserve opt-out history and use explicit consent evidence; importing a newer row must not reset unsubscribe state.
+Do not send independently through provider dashboards while a consent request is partially reconciled: MitoNews's local hold only controls MitoNews sends. New integrations must preserve opt-out history and use explicit consent evidence; importing a newer row must not reset unsubscribe state.
 
 A late, previously unseen opt-out is deliberately conservative: it may require another review or explicit request. Salesforce's last-modified time can reflect an unrelated edit, so that conflict can also require review. These choices favor retaining a block when chronology is uncertain.
 

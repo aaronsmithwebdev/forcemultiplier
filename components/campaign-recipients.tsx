@@ -571,10 +571,10 @@ export function CampaignRecipients({ id }: { id: string }) {
                               ? `Audience freshness will be checked around ${date(new Date(new Date(sendState.scheduledAt).getTime() - 3 * 3_600_000))}, or sooner if the send is less than 3 hours away.`
                               : "Selected audiences will be refreshed from their sources when required before recipients are frozen."
                             : review.serviceNotice
-                              ? "ForceMultiplier is sending the service notice through Resend in transactional batches."
+                              ? "MitoNews is sending the service notice through Resend in transactional batches."
                               : sendState.scheduledAt
                                 ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
-                                : "ForceMultiplier is building the Resend segment and sending the broadcast in the background.")}
+                                : "MitoNews is building the Resend segment and sending the broadcast in the background.")}
             </p>
             {sendState.status === "sent" && (
               <div style={{ marginTop: 12 }}>

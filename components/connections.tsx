@@ -684,8 +684,8 @@ function ConnectionCard({
               </div>
               <p>
                 Sets <code>{row.writeback.field}</code> to true for Constant
-                Contact unsubscribes previously sent by ForceMultiplier. It
-                never clears an opt-out.
+                Contact unsubscribes previously sent by MitoNews. It never
+                clears an opt-out.
               </p>
               <Notice message={row.writeback.error || ""} />
               {row.writeback.enabled ? (

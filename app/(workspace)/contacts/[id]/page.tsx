@@ -122,7 +122,7 @@ export default async function Page({
           </div>
           <dl className="contact-facts">
             <div>
-              <dt>Force Multiplier person ID</dt>
+              <dt>MitoNews person ID</dt>
               <dd>
                 <code>{contact.id}</code>
                 <Copy value={contact.id} />
@@ -181,7 +181,7 @@ export default async function Page({
               </dd>
             </div>
             <div>
-              <dt>ForceMultiplier suppression</dt>
+              <dt>MitoNews suppression</dt>
               <dd>
                 <Badge tone={contact.currentSuppression ? "amber" : "green"}>
                   {contact.currentSuppression
@@ -219,8 +219,8 @@ export default async function Page({
             </div>
           </dl>
           <p className="contact-panel-note">
-            Open and click metrics are not shown because ForceMultiplier does
-            not yet ingest those Resend delivery events.
+            Open and click metrics are not shown because MitoNews does not yet
+            ingest those Resend delivery events.
           </p>
         </section>
       </div>

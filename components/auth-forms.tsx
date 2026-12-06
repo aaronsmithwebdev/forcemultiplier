@@ -32,7 +32,7 @@ export function ForgotPasswordForm() {
             <span className="brand-symbol">
               <Layers3 size={23} />
             </span>
-            ForceMultiplier
+            MitoNews
           </div>
           <h1>Reset password</h1>
           <p className="auth-subtitle">
@@ -132,7 +132,7 @@ export function ResetPasswordForm({
             <span className="brand-symbol">
               <Layers3 size={23} />
             </span>
-            ForceMultiplier
+            MitoNews
           </div>
           <h1>{isInvite ? "Set up your account" : "Choose a new password"}</h1>
           {!hasSession ? (

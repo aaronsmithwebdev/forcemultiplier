@@ -54,12 +54,12 @@ type State = {
 
 const direction = (value: string) =>
   value === "salesforce_to_forcemultiplier"
-    ? "Salesforce → ForceMultiplier"
+    ? "Salesforce → MitoNews"
     : value === "resend_to_forcemultiplier"
-      ? "Resend → ForceMultiplier"
+      ? "Resend → MitoNews"
       : value === "forcemultiplier_to_salesforce"
-        ? "ForceMultiplier → Salesforce"
-        : "CSV → ForceMultiplier";
+        ? "MitoNews → Salesforce"
+        : "CSV → MitoNews";
 
 const originatingEmail = (event: Event) =>
   event.subject ||
@@ -266,7 +266,7 @@ export function Suppressions() {
         </div>
         <p>
           Imports existing and new Salesforce <code>{sync?.field}</code> values
-          into ForceMultiplier, and writes confirmed global suppressions back as{" "}
+          into MitoNews, and writes confirmed global suppressions back as{" "}
           <code>true</code>. Automated sync never clears an opt-out.
         </p>
         <Notice message={sync?.error || ""} />

@@ -103,7 +103,7 @@ export function Shell({
               <Layers3 size={22} />
             </span>
             <span>
-              Force<span className="brand-light">Multiplier</span>
+              Mito<span className="brand-light">News</span>
             </span>
           </Link>
           <button

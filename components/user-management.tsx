@@ -107,7 +107,7 @@ export function UserManagement() {
     if (
       disabling &&
       !window.confirm(
-        `Disable ${user.email}? They will immediately lose access to ForceMultiplier.`,
+        `Disable ${user.email}? They will immediately lose access to MitoNews.`,
       )
     ) {
       return;
@@ -159,7 +159,7 @@ export function UserManagement() {
   async function removeUser(user: WorkspaceUserRow) {
     if (
       !window.confirm(
-        `Remove ${user.email} from ForceMultiplier and Supabase Auth? This cannot be undone.`,
+        `Remove ${user.email} from MitoNews and Supabase Auth? This cannot be undone.`,
       )
     ) {
       return;

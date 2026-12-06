@@ -38,7 +38,7 @@ async function resolveAuthSender(
         item.status === "verified" && item.sending,
     );
     if (!domain) return null;
-    return `ForceMultiplier <noreply@${domain.name}>`;
+    return `MitoNews <noreply@${domain.name}>`;
   } catch {
     return null;
   }
@@ -84,7 +84,7 @@ export async function sendAuthEmail(
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e4e9e2;border-radius:10px;padding:32px;">
       <tr>
         <td>
-          <p style="margin:0 0 18px;font-size:13px;font-weight:700;color:#256248;letter-spacing:0.2px;">ForceMultiplier</p>
+          <p style="margin:0 0 18px;font-size:13px;font-weight:700;color:#256248;letter-spacing:0.2px;">MitoNews</p>
           <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;color:#1d3029;">${safeHeading}</h1>
           <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#4a5952;">${safeBody}</p>
           <p style="margin:0 0 24px;">
@@ -289,11 +289,9 @@ export async function inviteUser(input: {
 
   const delivery = await sendAuthEmail({
     to: email,
-    subject: "You have been invited to ForceMultiplier",
-    heading: name
-      ? `Welcome, ${name}`
-      : "You have been invited to ForceMultiplier",
-    body: `${input.actor.name || input.actor.email} invited you to ForceMultiplier as ${input.role === "admin" ? "an Admin" : "a Member"}. Use the button below to set your password and sign in. If SSO is enabled for your organization, you can also sign in with Google or Microsoft using this email address.`,
+    subject: "You have been invited to MitoNews",
+    heading: name ? `Welcome, ${name}` : "You have been invited to MitoNews",
+    body: `${input.actor.name || input.actor.email} invited you to MitoNews as ${input.role === "admin" ? "an Admin" : "a Member"}. Use the button below to set your password and sign in. If SSO is enabled for your organization, you can also sign in with Google or Microsoft using this email address.`,
     actionLabel: "Accept invitation",
     actionUrl: generated.actionUrl,
   });
@@ -332,14 +330,14 @@ export async function resendUserInvite(id: string, actor: WorkspaceSession) {
   const delivery = await sendAuthEmail({
     to: existing.email,
     subject: isInvite
-      ? "Your ForceMultiplier invitation"
-      : "Reset your ForceMultiplier password",
+      ? "Your MitoNews invitation"
+      : "Reset your MitoNews password",
     heading: isInvite
-      ? "Accept your ForceMultiplier invitation"
+      ? "Accept your MitoNews invitation"
       : "Reset your password",
     body: isInvite
-      ? `${actor.name || actor.email} sent you a fresh invitation to ForceMultiplier. Use the link below to set your password and sign in.`
-      : `${actor.name || actor.email} sent you a password reset link for ForceMultiplier. Use the button below to choose a new password.`,
+      ? `${actor.name || actor.email} sent you a fresh invitation to MitoNews. Use the link below to set your password and sign in.`
+      : `${actor.name || actor.email} sent you a password reset link for MitoNews. Use the button below to choose a new password.`,
     actionLabel: isInvite ? "Accept invitation" : "Reset password",
     actionUrl: generated.actionUrl,
   });
@@ -470,9 +468,9 @@ export async function requestPasswordReset(emailInput: string) {
       });
       const delivery = await sendAuthEmail({
         to: email,
-        subject: "Reset your ForceMultiplier password",
+        subject: "Reset your MitoNews password",
         heading: "Reset your password",
-        body: "Use the button below to choose a new password for your ForceMultiplier account.",
+        body: "Use the button below to choose a new password for your MitoNews account.",
         actionLabel: "Reset password",
         actionUrl: generated.actionUrl,
         footnote:

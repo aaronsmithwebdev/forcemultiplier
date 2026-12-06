@@ -86,9 +86,9 @@ export function MarketingResubscriptions() {
         <h2>Record an explicit request</h2>
         <p>
           This restores consent for all workspace marketing, across brands, in
-          ForceMultiplier, Salesforce and Resend. Record the person's actual
-          request and retain its evidence. A donation, registration, imported
-          list or cleared checkbox is not a resubscription request.
+          MitoNews, Salesforce and Resend. Record the person's actual request
+          and retain its evidence. A donation, registration, imported list or
+          cleared checkbox is not a resubscription request.
         </p>
         <p>
           The address stays blocked until both providers are verified. Bounce,

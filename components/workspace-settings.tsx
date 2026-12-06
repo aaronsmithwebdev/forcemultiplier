@@ -241,8 +241,8 @@ export function WorkspaceSettings() {
         <ShieldCheck size={18} />
         <p>
           <strong>Consent remains protected.</strong> Active campaign contacts
-          are never removed. Before deleting an inactive Resend contact, Force
-          Multiplier records any Resend unsubscribe in its suppression ledger.
+          are never removed. Before deleting an inactive Resend contact,
+          MitoNews records any Resend unsubscribe in its suppression ledger.
           Contacts deleted from Resend can be created again by a future send.
         </p>
       </div>
