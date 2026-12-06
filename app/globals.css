@@ -671,7 +671,7 @@ summary {
 .campaign-create-card label {
   max-width: 520px;
 }
-.campaign-list {
+.card.campaign-list {
   overflow: visible;
 }
 .campaign-list-toolbar {
@@ -724,6 +724,9 @@ summary {
 }
 .campaign-list-row:hover {
   background: #fbfcfa;
+}
+.campaign-list-row:last-child {
+  border-radius: 0 0 10px 10px;
 }
 .campaign-list-thumbnail {
   background: #f4f5f2;
@@ -841,7 +844,11 @@ summary {
   position: absolute;
   right: 25px;
   top: calc(50% + 22px);
-  z-index: 2;
+  z-index: 10;
+}
+.campaign-list-row:last-child:not(:first-child) .campaign-list-menu > div {
+  bottom: calc(50% + 22px);
+  top: auto;
 }
 .campaign-list-menu a,
 .campaign-list-menu button {
@@ -874,7 +881,9 @@ summary {
     margin-left: 138px;
     text-align: left;
   }
-  .campaign-list-menu > div {
+  .campaign-list-menu > div,
+  .campaign-list-row:last-child:not(:first-child) .campaign-list-menu > div {
+    bottom: auto;
     top: auto;
   }
 }
