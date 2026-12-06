@@ -5,6 +5,7 @@ import {
   archiveSearchWhere,
   completedSends,
   retryableArchiveError,
+  shouldSkipArchivedEmail,
 } from "../lib/archive";
 import { AppError } from "../lib/errors";
 
@@ -58,4 +59,33 @@ test("a provider rate limit leaves the archive ready for its next scheduled step
   assert.equal(retryableArchiveError(new AppError("Rate limited", 429)), true);
   assert.equal(retryableArchiveError(new AppError("Forbidden", 403)), false);
   assert.equal(retryableArchiveError(new Error("Network failure")), false);
+});
+
+test("archive import skips unchanged emails and re-imports changed ones", () => {
+  assert.equal(shouldSkipArchivedEmail(null, "h1"), false);
+  assert.equal(
+    shouldSkipArchivedEmail({ sourceHtml: null, sourceHash: null }, "h1"),
+    false,
+  );
+  assert.equal(
+    shouldSkipArchivedEmail(
+      { sourceHtml: "<p>v1</p>", sourceHash: "h1" },
+      "h1",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldSkipArchivedEmail(
+      { sourceHtml: "<p>v1</p>", sourceHash: "h1" },
+      "h2",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldSkipArchivedEmail(
+      { sourceHtml: "<p>v1</p>", sourceHash: "h1" },
+      null,
+    ),
+    true,
+  );
 });

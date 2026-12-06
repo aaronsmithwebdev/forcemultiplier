@@ -55,6 +55,15 @@ export function retryableArchiveError(error: unknown) {
   return error instanceof AppError && error.status === 429;
 }
 
+export function shouldSkipArchivedEmail(
+  existing: { sourceHtml: string | null; sourceHash: string | null } | null,
+  sourceHash: string | null,
+) {
+  return Boolean(
+    existing?.sourceHtml && (!sourceHash || existing.sourceHash === sourceHash),
+  );
+}
+
 async function account() {
   const cc = await connection("constant-contact");
   if (!cc.tokens || !cc.externalId)
@@ -183,6 +192,7 @@ export async function archiveStep() {
         "Constant Contact campaign pagination did not advance.",
         502,
       );
+    let updatedExisting = false;
     const importCampaign = async (campaign: any) => {
       if (typeof campaign.campaign_id !== "string" || !campaign.campaign_id)
         throw new AppError(
@@ -243,16 +253,7 @@ export async function archiveStep() {
           },
           select: { id: true, sourceHash: true, sourceHtml: true },
         });
-        if (
-          existing?.sourceHash &&
-          sourceHash &&
-          existing.sourceHash !== sourceHash
-        )
-          throw new AppError(
-            "A previously archived email changed at its source. Review it before resuming.",
-            409,
-          );
-        if (existing?.sourceHtml) continue;
+        if (shouldSkipArchivedEmail(existing, sourceHash)) continue;
         const data = {
           accountId: current.accountId,
           campaignId: campaign.campaign_id,
@@ -282,9 +283,10 @@ export async function archiveStep() {
               ? "Source or preview HTML is missing."
               : null,
         };
-        if (existing)
+        if (existing) {
           await db.archivedEmail.update({ where: { id: existing.id }, data });
-        else await db.archivedEmail.create({ data });
+          updatedExisting = true;
+        } else await db.archivedEmail.create({ data });
       }
     };
     for (const campaign of page.campaigns) await importCampaign(campaign);
@@ -311,8 +313,9 @@ export async function archiveStep() {
     });
     if (!updated.count)
       throw new AppError("Archive import lease expired; retry the page.", 409);
-    // Rescan images as the archive grows, including its final partial page.
+    // Rescan images as the archive grows, including its final partial page or updated emails.
     if (
+      updatedExisting ||
       !next ||
       Math.floor((current.scanned + page.campaigns.length) / 50) >
         Math.floor(current.scanned / 50)
@@ -324,7 +327,9 @@ export async function archiveStep() {
             accountId: current.accountId,
             status: { in: ["copying", "completed"] },
           },
-          data: { status: "inventory" },
+          data: updatedExisting
+            ? { status: "inventory", cursor: null, scanned: 0 }
+            : { status: "inventory" },
         });
       } catch {
         // The archive is committed; image inventory can be resumed separately.
