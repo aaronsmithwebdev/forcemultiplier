@@ -24,23 +24,127 @@ export function useMergeTagPicker() {
 
   const bindContainer = useCallback((container: HTMLElement) => {
     const root = container.shadowRoot ?? container;
-    const captureToken = (event: Event) => {
-      if (!(event.target instanceof Element)) return;
-      const pill = event.target.closest<HTMLElement>(
-        "[data-tooltip], [data-merge-tag]",
+    let pendingObserver: MutationObserver | null = null;
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearPending = () => {
+      pendingObserver?.disconnect();
+      pendingObserver = null;
+      clearTimeout(pendingTimer);
+      pendingTimer = undefined;
+    };
+
+    const readToken = (element: Element | null) => {
+      const pill = element?.closest<HTMLElement>(
+        "[data-merge-tag], [data-tooltip]",
       );
-      if (!pill) return;
+      if (!pill) return "";
       const token =
         pill.getAttribute("data-merge-tag") ||
         pill.getAttribute("data-tooltip") ||
         "";
-      if (token.startsWith("{{")) lastClickedTokenRef.current = token;
+      return token.startsWith("{{") ? token : "";
     };
+
+    const captureToken = (event: Event) => {
+      if (!(event.target instanceof Element)) return;
+      const token = readToken(event.target);
+      if (token) lastClickedTokenRef.current = token;
+    };
+
+    // ponytail: Templatical's atom NodeView doesn't stop mousedown, so ProseMirror can swallow the first click.
+    const onMouseDown = (event: Event) => {
+      if (!(event.target instanceof Element)) return;
+      const node = event.target.closest<HTMLElement>(".tpl-merge-tag-node");
+      if (
+        !node ||
+        event.target.closest(".tpl-merge-tag-delete") ||
+        event.target.closest("input")
+      )
+        return;
+      const button = node.querySelector<HTMLElement>('[role="button"]');
+      const token = readToken(button || event.target);
+      if (token) lastClickedTokenRef.current = token;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
+    // Single-clicking a merge tag pill in an unedited text block enters edit mode and opens the picker.
+    const onClick = (event: Event) => {
+      if (!(event.target instanceof Element)) return;
+
+      const node = event.target.closest<HTMLElement>(".tpl-merge-tag-node");
+      if (node) {
+        if (
+          event.target.closest(".tpl-merge-tag-delete") ||
+          event.target.closest("input") ||
+          event.target.closest('[role="button"]')
+        )
+          return;
+        const button = node.querySelector<HTMLElement>('[role="button"]');
+        if (button) {
+          const token = readToken(button);
+          if (token) lastClickedTokenRef.current = token;
+          event.preventDefault();
+          event.stopPropagation();
+          button.click();
+        }
+        return;
+      }
+
+      const staticPill = event.target.closest<HTMLElement>(
+        ".tpl-text-content span[data-merge-tag]",
+      );
+      if (!staticPill) return;
+      const block = staticPill.closest<HTMLElement>(
+        ".tpl-block[data-block-id]",
+      );
+      if (!block) return;
+      const staticPills = [
+        ...block.querySelectorAll<HTMLElement>(
+          ".tpl-text-content span[data-merge-tag]",
+        ),
+      ];
+      const pillIndex = staticPills.indexOf(staticPill);
+      if (pillIndex < 0) return;
+      const token = readToken(staticPill);
+      if (token) lastClickedTokenRef.current = token;
+
+      clearPending();
+      const tryOpen = () => {
+        const buttons = block.querySelectorAll<HTMLElement>(
+          '.tpl-merge-tag-node [role="button"]',
+        );
+        const targetButton = buttons[pillIndex];
+        if (!targetButton) return false;
+        clearPending();
+        if (token) lastClickedTokenRef.current = token;
+        targetButton.click();
+        return true;
+      };
+
+      pendingObserver = new MutationObserver(() => {
+        tryOpen();
+      });
+      pendingObserver.observe(block, { childList: true, subtree: true });
+      pendingTimer = setTimeout(clearPending, 1500);
+
+      (staticPill.closest(".tpl-text-content") ?? staticPill).dispatchEvent(
+        new MouseEvent("dblclick", { bubbles: true, cancelable: true }),
+      );
+      tryOpen();
+    };
+
     root.addEventListener("pointerdown", captureToken, true);
     root.addEventListener("keydown", captureToken, true);
+    root.addEventListener("mousedown", onMouseDown, true);
+    root.addEventListener("click", onClick, true);
     return () => {
+      clearPending();
       root.removeEventListener("pointerdown", captureToken, true);
       root.removeEventListener("keydown", captureToken, true);
+      root.removeEventListener("mousedown", onMouseDown, true);
+      root.removeEventListener("click", onClick, true);
     };
   }, []);
 

@@ -21,7 +21,8 @@ export function customizeTemplaticalEditor(
   // Templatical adds 96px of stage background on each side of the email.
   // ponytail: Uses SDK markup until it exposes a canvas-stage width option.
   const style = document.createElement("style");
-  style.textContent = ".tpl-canvas-stage { width: fit-content !important; }";
+  style.textContent =
+    ".tpl-canvas-stage { width: fit-content !important; } .tpl-text-content span[data-merge-tag] { cursor: pointer; }";
   root.appendChild(style);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
