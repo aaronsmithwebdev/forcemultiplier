@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Mail,
-  ShieldCheck,
   Trash2,
   UserCheck,
   UserPlus,
@@ -28,8 +27,6 @@ type WorkspaceUserRow = {
 type UsersState = {
   currentUserId: string;
   adminConfigured: boolean;
-  ssoProviders: string[];
-  authCallbackUrl: string;
   users: WorkspaceUserRow[];
 };
 
@@ -432,25 +429,6 @@ export function UserManagement() {
               </table>
             </div>
           </section>
-
-          <div className="settings-note">
-            <ShieldCheck size={18} />
-            <div>
-              <p>
-                <strong>Supabase Auth &amp; SSO setup:</strong> Keep{" "}
-                <strong>Allow new users to sign up</strong> turned off in
-                Supabase Auth. To enable Google or Microsoft SSO, turn on the
-                provider in{" "}
-                <strong>Supabase → Authentication → Sign In / Providers</strong>{" "}
-                and add this Redirect URL under{" "}
-                <strong>Authentication → URL Configuration</strong>:
-              </p>
-              <div className="user-callback-row">
-                <code>{state.authCallbackUrl}</code>
-                <Copy value={state.authCallbackUrl} />
-              </div>
-            </div>
-          </div>
         </>
       )}
     </>

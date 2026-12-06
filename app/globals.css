@@ -3858,8 +3858,22 @@ td strong {
   display: grid;
   gap: 8px;
 }
-.login-form .sso-buttons .button {
+.login-form .sso-buttons .button.sso-button {
   margin-top: 0;
+  justify-content: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid #d9dfd7;
+  color: var(--ink);
+  font-weight: 500;
+}
+.login-form .sso-buttons .button.sso-button:hover:not(:disabled) {
+  background: #f8faf7;
+  border-color: #c2cbc0;
+}
+.sso-logo {
+  flex-shrink: 0;
+  display: block;
 }
 .auth-footnote {
   margin-top: 18px;
@@ -3926,13 +3940,6 @@ td strong {
   margin-top: 6px;
   word-break: break-all;
   font-size: 12px;
-}
-.user-callback-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
 }
 @media (max-width: 820px) {
   .user-invite-grid {
