@@ -82,6 +82,41 @@ const { chromium } = require("@playwright/test");
       );
       assert.ok(measured.width > 300);
     }
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      root.querySelector('.tpl-block[data-block-type="paragraph"]').click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const tab = root.querySelector(".fm-section-tab");
+      return (
+        tab &&
+        getComputedStyle(tab).opacity === "1" &&
+        getComputedStyle(tab).pointerEvents === "auto"
+      );
+    });
+    const tabPlacement = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const section = root
+        .querySelector('.tpl-block[data-block-type="section"]')
+        .getBoundingClientRect();
+      const tab = root.querySelector(".fm-section-tab").getBoundingClientRect();
+      return { gap: section.left - tab.right, tabWidth: tab.width };
+    });
+    assert.ok(
+      tabPlacement.gap >= 4 && tabPlacement.tabWidth > 40,
+      `section tab placement: ${JSON.stringify(tabPlacement)}`,
+    );
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      root.querySelector(".fm-section-tab").click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return root
+        .querySelector('.tpl-block[data-block-type="section"]')
+        .classList.contains("tpl-block--selected");
+    });
     assert.equal(
       await page.evaluate(
         () => JSON.stringify(window.editor.getContent()) === window.before,
@@ -89,12 +124,20 @@ const { chromium } = require("@playwright/test");
       true,
     );
     await page.evaluate(() => window.restore());
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-section-tab-rail"),
+      ),
+      null,
+    );
     const original = await bounds();
     assert.ok(
       Math.abs(original.left + 96) < 1 && Math.abs(original.right - 96) < 1,
     );
     console.log(
-      "Editor canvas passed: desktop/mobile edges match content; content preserved; cleanup restores SDK styling.",
+      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; content preserved; cleanup restores SDK styling.",
     );
   } finally {
     await browser?.close();
