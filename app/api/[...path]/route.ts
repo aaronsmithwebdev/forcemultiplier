@@ -836,7 +836,6 @@ async function handle(
       if (p[2] === "send" && p.length === 3 && method === "POST") {
         const data = audienceSelection
           .extend({
-            archiveReviewed: z.boolean().optional(),
             sendAt: z.string().optional(),
             refreshBeforeSend: z.boolean().optional(),
           })
@@ -861,7 +860,6 @@ async function handle(
           await startCampaignSend(
             id,
             user.id,
-            data.archiveReviewed,
             scheduledAt,
             data.refreshBeforeSend,
           ),

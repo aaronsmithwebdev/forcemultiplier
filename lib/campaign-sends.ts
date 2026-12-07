@@ -622,7 +622,6 @@ export async function campaignAudienceOptions(campaignId: string) {
         where: { id: campaignId },
         select: {
           audienceIds: true,
-          sourceArchiveId: true,
           serviceNotice: true,
           exclusionAudienceIds: true,
           manualExclusions: true,
@@ -731,7 +730,6 @@ export async function saveAndPreviewCampaignAudience(
 export async function startCampaignSend(
   campaignId: string,
   userId: string,
-  archiveReviewed = false,
   scheduledAt: Date | null = null,
   refreshBeforeSend = false,
 ) {
@@ -745,8 +743,6 @@ export async function startCampaignSend(
     throw new AppError("Service notices cannot be scheduled.", 409);
   if (scheduledAt && scheduledAt <= new Date())
     throw new AppError("Choose a send time in the future.", 409);
-  if (campaign.sourceArchiveId && !archiveReviewed)
-    throw new AppError("Review the converted email before sending.", 409);
   if (!campaign.audienceIds.length)
     throw new AppError("Choose at least one audience.");
   if (!campaign.serviceNotice && campaign.preferenceCategoryId === null)

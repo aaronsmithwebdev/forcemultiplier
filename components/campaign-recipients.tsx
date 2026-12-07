@@ -4,6 +4,7 @@ import Link from "next/link";
 import {
   ArrowUpRight,
   CheckCircle2,
+  Clock3,
   FileUp,
   Plus,
   Search,
@@ -47,7 +48,6 @@ type SendState = {
   finishedAt: string | null;
 };
 type Review = {
-  sourceArchiveId: string | null;
   serviceNotice: boolean;
   audienceIds: string[];
   exclusionAudienceIds: string[];
@@ -228,7 +228,6 @@ export function CampaignRecipients({ id }: { id: string }) {
   const [schedule, setSchedule] = useState(false);
   const [sendAt, setSendAt] = useState("");
   const [refreshBeforeSend, setRefreshBeforeSend] = useState(false);
-  const [archiveReviewed, setArchiveReviewed] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
@@ -412,8 +411,7 @@ export function CampaignRecipients({ id }: { id: string }) {
       !counts?.recipients ||
       parsed.invalid.length ||
       !rulesValid ||
-      (!review.serviceNotice && preferenceCategoryId === null) ||
-      (review.sourceArchiveId && !archiveReviewed)
+      (!review.serviceNotice && preferenceCategoryId === null)
     )
       return;
     if (schedule && !sendAt) {
@@ -440,7 +438,6 @@ export function CampaignRecipients({ id }: { id: string }) {
         exclusionRules: rules,
         preferenceCategoryId,
         preferenceExclusionIds,
-        archiveReviewed,
         refreshBeforeSend,
         ...(schedule ? { sendAt } : {}),
       });
@@ -687,32 +684,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                 </small>
               </label>
             </div>
-            <div className="campaign-refresh-option">
-              <div>
-                <strong>
-                  Refresh selected audiences from source before sending
-                </strong>
-                <small>
-                  Audiences older than {review.audienceFreshnessDays} day
-                  {review.audienceFreshnessDays === 1 ? "" : "s"} refresh
-                  automatically. Turn this on for time-sensitive campaigns.
-                  Scheduled refreshes start up to 3 hours before the earliest
-                  send.
-                </small>
-              </div>
-              <label className="toggle-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label="Refresh selected audiences from source before sending"
-                  checked={refreshBeforeSend}
-                  onChange={(event) =>
-                    setRefreshBeforeSend(event.target.checked)
-                  }
-                />
-                <span aria-hidden="true" />
-              </label>
-            </div>
           </div>
           <div className="recipient-section">
             <div className="recipient-section-heading">
@@ -744,19 +715,23 @@ export function CampaignRecipients({ id }: { id: string }) {
                 <p>Optional · remove subscribers to any selected category.</p>
                 <div className="recipient-category-list">
                   {review.preferenceCategories.map((category) => (
-                    <label key={category.id} className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={preferenceExclusionIds.includes(category.id)}
-                        onChange={(event) => {
-                          setPreferenceExclusionIds((ids) =>
-                            event.target.checked
-                              ? [...ids, category.id]
-                              : ids.filter((id) => id !== category.id),
-                          );
-                        }}
-                      />
-                      {category.title}
+                    <label key={category.id} className="switch-row">
+                      <span>{category.title}</span>
+                      <span className="toggle-switch">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={preferenceExclusionIds.includes(category.id)}
+                          onChange={(event) => {
+                            setPreferenceExclusionIds((ids) =>
+                              event.target.checked
+                                ? [...ids, category.id]
+                                : ids.filter((id) => id !== category.id),
+                            );
+                          }}
+                        />
+                        <span aria-hidden="true" />
+                      </span>
                     </label>
                   ))}
                 </div>
@@ -821,80 +796,99 @@ export function CampaignRecipients({ id }: { id: string }) {
               </span>
             </label>
           </div>
-          {review.sourceArchiveId && (
-            <label className="archive-review-check">
-              <input
-                type="checkbox"
-                checked={archiveReviewed}
-                onChange={(event) => setArchiveReviewed(event.target.checked)}
-              />
-              I reviewed the converted email at desktop and mobile widths,
-              checked its links, images, merge tags, footer and text, and sent
-              myself a test.
-            </label>
-          )}
-          {!!selectedSnapshots.length && (
-            <div className="campaign-snapshot-review">
-              <strong>Final audience review</strong>
-              <p>
-                Counts above use the latest completed snapshots shown here.
-                Final recipients may change after a refresh. Scheduled sends use
-                the freshness limit at their planned send time.
-              </p>
-              <ul>
-                {selectedSnapshots.map((audience) => {
-                  const finishedAt = audience.snapshot?.finishedAt;
-                  const ageDays = finishedAt
-                    ? Math.floor(
-                        (Date.now() - new Date(finishedAt).getTime()) /
-                          86_400_000,
-                      )
-                    : null;
-                  const stale =
-                    !finishedAt ||
-                    freshnessTime - new Date(finishedAt).getTime() >
-                      review.audienceFreshnessDays * 86_400_000;
-                  return (
-                    <li key={audience.id}>
-                      <span>{audience.name}</span>
-                      <small>
-                        {included.includes(audience.id)
-                          ? "Send audience"
-                          : "Exclusion audience"}{" "}
-                        ·{" "}
-                        {finishedAt
-                          ? `${ageDays! < 1 ? "Less than a day" : `${ageDays} day${ageDays === 1 ? "" : "s"}`} old · ${date(finishedAt)}`
-                          : "No completed snapshot"}
-                        {(stale || refreshBeforeSend) &&
-                          " · Will refresh before sending"}
-                      </small>
-                    </li>
-                  );
-                })}
-              </ul>
+          <div className="recipient-section">
+            <div className="recipient-section-heading">
+              <span aria-hidden="true">4</span>
+              <div>
+                <h3>Final audience review</h3>
+                <p>
+                  Check snapshot freshness and choose whether to refresh
+                  audiences before sending.
+                </p>
+              </div>
             </div>
-          )}
-          {!review.serviceNotice && (
-            <div className="campaign-send-schedule">
-              <label>
+            <label className="campaign-refresh-option">
+              <div>
+                <strong>
+                  Refresh selected audiences from source before sending
+                </strong>
+                <small>
+                  Audiences older than {review.audienceFreshnessDays} day
+                  {review.audienceFreshnessDays === 1 ? "" : "s"} refresh
+                  automatically. Turn this on for time-sensitive campaigns.
+                  Scheduled refreshes start up to 3 hours before the earliest
+                  send.
+                </small>
+              </div>
+              <span className="toggle-switch">
                 <input
                   type="checkbox"
-                  checked={schedule}
-                  onChange={(event) => setSchedule(event.target.checked)}
-                />{" "}
-                Schedule for later
+                  role="switch"
+                  checked={refreshBeforeSend}
+                  onChange={(event) =>
+                    setRefreshBeforeSend(event.target.checked)
+                  }
+                />
+                <span aria-hidden="true" />
+              </span>
+            </label>
+            {!!selectedSnapshots.length && (
+              <div className="campaign-snapshot-review">
+                <p>
+                  Counts above use the latest completed snapshots shown here.
+                  Final recipients may change after a refresh. Scheduled sends
+                  use the freshness limit at their planned send time.
+                </p>
+                <ul>
+                  {selectedSnapshots.map((audience) => {
+                    const finishedAt = audience.snapshot?.finishedAt;
+                    const ageDays = finishedAt
+                      ? Math.floor(
+                          (Date.now() - new Date(finishedAt).getTime()) /
+                            86_400_000,
+                        )
+                      : null;
+                    const stale =
+                      !finishedAt ||
+                      freshnessTime - new Date(finishedAt).getTime() >
+                        review.audienceFreshnessDays * 86_400_000;
+                    return (
+                      <li key={audience.id}>
+                        <span>{audience.name}</span>
+                        <small>
+                          {included.includes(audience.id)
+                            ? "Send audience"
+                            : "Exclusion audience"}{" "}
+                          ·{" "}
+                          {finishedAt
+                            ? `${ageDays! < 1 ? "Less than a day" : `${ageDays} day${ageDays === 1 ? "" : "s"}`} old · ${date(finishedAt)}`
+                            : "No completed snapshot"}
+                          {(stale || refreshBeforeSend) &&
+                            " · Will refresh before sending"}
+                        </small>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
+          {!review.serviceNotice && schedule && (
+            <div className="campaign-send-schedule">
+              <label>
+                Earliest send date and time ({timeZone})
+                <input
+                  type="datetime-local"
+                  value={sendAt}
+                  autoFocus
+                  onChange={(event) => setSendAt(event.target.value)}
+                  required
+                />
               </label>
-              {schedule && (
-                <label>
-                  Earliest send date and time ({timeZone})
-                  <input
-                    type="datetime-local"
-                    value={sendAt}
-                    onChange={(event) => setSendAt(event.target.value)}
-                    required
-                  />
-                </label>
-              )}
+              <small>
+                Scheduled sends wait for a completed Salesforce opt-out scan
+                before sending.
+              </small>
             </div>
           )}
           <div className="recipient-actions">
@@ -905,22 +899,38 @@ export function CampaignRecipients({ id }: { id: string }) {
                   ? `${counts.recipients.toLocaleString()} eligible email addresses${!review.serviceNotice && preferenceCategoryId === null ? " before category selection" : ""}.`
                   : "Choose an audience to enable sending."}
             </p>
-            <Button
-              busy={sending}
-              disabled={
-                !counts?.recipients ||
-                counting ||
-                !!parsed.invalid.length ||
-                !rulesValid ||
-                (!review.serviceNotice && preferenceCategoryId === null) ||
-                (!!review.sourceArchiveId && !archiveReviewed) ||
-                (schedule && !sendAt)
-              }
-              onClick={() => void send()}
-            >
-              <Send size={16} />{" "}
-              {schedule ? "Schedule campaign" : "Send campaign"}
-            </Button>
+            <div className="recipient-actions-buttons">
+              {!review.serviceNotice && (
+                <Button
+                  variant="secondary"
+                  disabled={sending}
+                  onClick={() => setSchedule((current) => !current)}
+                >
+                  {schedule ? (
+                    "Cancel schedule"
+                  ) : (
+                    <>
+                      <Clock3 size={16} /> Schedule for later
+                    </>
+                  )}
+                </Button>
+              )}
+              <Button
+                busy={sending}
+                disabled={
+                  !counts?.recipients ||
+                  counting ||
+                  !!parsed.invalid.length ||
+                  !rulesValid ||
+                  (!review.serviceNotice && preferenceCategoryId === null) ||
+                  (schedule && !sendAt)
+                }
+                onClick={() => void send()}
+              >
+                {schedule ? <Clock3 size={16} /> : <Send size={16} />}{" "}
+                {schedule ? "Schedule campaign" : "Send campaign"}
+              </Button>
+            </div>
           </div>
         </>
       )}

@@ -220,7 +220,7 @@ test("a send freezes inherited email exclusions with the selected exclusions", a
   mock(t, db.campaign, "findUnique", async () => ({
     id: "campaign-1",
     send: null,
-    sourceArchiveId: null,
+    sourceArchiveId: "archive-1",
     audienceIds: ["autumn", "spring"],
     exclusionAudienceIds: ["selected", "inherited"],
     subject: "Test",
