@@ -291,13 +291,14 @@ export function CampaignRecipients({ id }: { id: string }) {
   }
 
   useEffect(() => {
-    if (
-      !review ||
-      locked ||
-      (included.length > 0 && (parsed.invalid.length || !rulesValid))
-    )
+    if (!review || locked) return;
+    if (included.length > 0 && (parsed.invalid.length || !rulesValid)) {
+      setCounts(null);
+      setCounting(false);
       return;
+    }
     let cancelled = false;
+    setCounts(null);
     setCounting(true);
     const timer = window.setTimeout(
       () => {
@@ -379,34 +380,23 @@ export function CampaignRecipients({ id }: { id: string }) {
     return () => window.clearInterval(timer);
   }, [load, review?.send?.status]);
 
-  function selectionChanged() {
-    setCounts(null);
-    setCounting(false);
-  }
-
   function addIncluded(audienceId: string) {
     setIncluded((values) => [...values, audienceId]);
     setExcluded((values) => values.filter((value) => value !== audienceId));
-    selectionChanged();
   }
 
   function addExcluded(audienceId: string) {
     setExcluded((values) => [...values, audienceId]);
     setIncluded((values) => values.filter((value) => value !== audienceId));
-    selectionChanged();
   }
 
   const updateRules = useCallback((next: QueryGroup) => {
-    setRules(next);
-    setCounts(null);
-    setCounting(false);
+    setRules((current) =>
+      JSON.stringify(current) === JSON.stringify(next) ? current : next,
+    );
   }, []);
   const updateRulesValidity = useCallback((valid: boolean) => {
     setRulesValid(valid);
-    if (!valid) {
-      setCounts(null);
-      setCounting(false);
-    }
   }, []);
 
   async function readFile(file?: File) {
@@ -414,7 +404,6 @@ export function CampaignRecipients({ id }: { id: string }) {
     const text = await file.text();
     const merged = [...parseEmails(manual).emails, ...parseEmails(text).emails];
     setManual([...new Set(merged)].join("\n"));
-    selectionChanged();
   }
 
   async function send() {
@@ -672,7 +661,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                   setIncluded((values) =>
                     values.filter((value) => value !== audienceId),
                   );
-                  selectionChanged();
                 }}
               />
               <label className="recipient-category">
@@ -681,7 +669,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                   value={preferenceCategoryId ?? "unselected"}
                   onChange={(event) => {
                     setPreferenceCategoryId(event.target.value);
-                    selectionChanged();
                   }}
                 >
                   <option value="unselected" disabled>
@@ -695,8 +682,8 @@ export function CampaignRecipients({ id }: { id: string }) {
                   ))}
                 </select>
                 <small>
-                  Only subscribers opted in to the selected category are
-                  eligible.
+                  Contacts with no preference set are included by default.
+                  Anyone who opted out of this category is excluded.
                 </small>
               </label>
             </div>
@@ -750,7 +737,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                   setExcluded((values) =>
                     values.filter((value) => value !== audienceId),
                   );
-                  selectionChanged();
                 }}
               />
               <fieldset className="recipient-category-exclusions">
@@ -768,7 +754,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                               ? [...ids, category.id]
                               : ids.filter((id) => id !== category.id),
                           );
-                          selectionChanged();
                         }}
                       />
                       {category.title}
@@ -806,7 +791,7 @@ export function CampaignRecipients({ id }: { id: string }) {
             {!!included.length && (
               <div className="campaign-rule-builder">
                 <ContactQueryBuilder
-                  initialRules={review.exclusionRules || emptyRules}
+                  initialRules={rules}
                   allowedFields={allowedFields}
                   onRulesChange={updateRules}
                   onValidityChange={updateRulesValidity}
@@ -823,7 +808,6 @@ export function CampaignRecipients({ id }: { id: string }) {
                 value={manual}
                 onChange={(event) => {
                   setManual(event.target.value);
-                  selectionChanged();
                 }}
                 placeholder="person@example.org"
               />

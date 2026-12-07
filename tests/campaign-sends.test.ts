@@ -103,13 +103,21 @@ test("Resend contact imports retain the Salesforce Contact ID", () => {
   );
 });
 
-test("campaigns recheck durable suppressions before broadcast", async (t) => {
+test("campaigns recheck durable suppressions and explicit category opt-outs before broadcast", async (t) => {
   const original = db.$queryRaw;
-  db.$queryRaw = (async () => [{ count: 2n }]) as typeof original;
+  let capturedSql = "";
+  db.$queryRaw = (async (query: { sql: string }) => {
+    capturedSql = query.sql;
+    return [{ count: 2n }];
+  }) as typeof original;
   t.after(() => {
     db.$queryRaw = original;
   });
   assert.equal(await newlySuppressedCount("send-1"), 2);
+  assert.match(
+    capturedSql,
+    /send\."preferenceCategoryId" IS NOT NULL AND send\."preferenceCategoryId" <> '' AND EXISTS \(\s*SELECT 1 FROM "forcemultiplier"\."CategoryPreference" cp\s*WHERE cp\.email=r\.email AND cp\."categoryId"=send\."preferenceCategoryId" AND NOT cp\."optedIn"\s*\)/,
+  );
 });
 
 test("campaign field exclusions preserve nested AND and OR logic", () => {

@@ -91,6 +91,22 @@ function filterCount(group: Group): number {
     0,
   );
 }
+function cleanGroup(group: Group): QueryGroup {
+  return {
+    conjunction: group.conjunction,
+    items: group.items.map((item) =>
+      isGroup(item)
+        ? cleanGroup(item)
+        : {
+            field: item.field,
+            type: item.type,
+            operator: item.operator,
+            value: item.value,
+            conjunction: item.conjunction,
+          },
+    ),
+  };
+}
 
 export function ContactQueryBuilder({
   onChange,
@@ -150,21 +166,25 @@ export function ContactQueryBuilder({
         const byName = new Map<string, Field>(
           data.fields.map((field: Field) => [field.name, field]),
         );
-        setRoot((current) => ({
-          ...current,
-          items: current.items.map(function enrich(item): Filter | Group {
-            if (isGroup(item))
-              return { ...item, items: item.items.map(enrich) };
-            const field = byName.get(item.field);
-            return field
-              ? {
-                  ...item,
-                  label: field.label,
-                  values: field.picklistValues,
-                }
-              : item;
-          }),
-        }));
+        setRoot((current) =>
+          current.items.length
+            ? {
+                ...current,
+                items: current.items.map(function enrich(item): Filter | Group {
+                  if (isGroup(item))
+                    return { ...item, items: item.items.map(enrich) };
+                  const field = byName.get(item.field);
+                  return field
+                    ? {
+                        ...item,
+                        label: field.label,
+                        values: field.picklistValues,
+                      }
+                    : item;
+                }),
+              }
+            : current,
+        );
       })
       .catch((e) => live && setError(e.message));
     return () => {
@@ -178,26 +198,18 @@ export function ContactQueryBuilder({
       return { query: "", error: (e as Error).message };
     }
   }, [root]);
+  const cleanedRules = useMemo(() => cleanGroup(root), [root]);
+  const cleanedRulesKey = useMemo(
+    () => JSON.stringify(cleanedRules),
+    [cleanedRules],
+  );
+  const lastRulesKey = useRef(cleanedRulesKey);
   useEffect(() => onChange?.(generated.query), [generated.query, onChange]);
   useEffect(() => {
-    function clean(group: Group): QueryGroup {
-      return {
-        conjunction: group.conjunction,
-        items: group.items.map((item) =>
-          isGroup(item)
-            ? clean(item)
-            : {
-                field: item.field,
-                type: item.type,
-                operator: item.operator,
-                value: item.value,
-                conjunction: item.conjunction,
-              },
-        ),
-      };
-    }
-    if (!generated.error) onRulesChange?.(clean(root));
-  }, [generated.error, onRulesChange, root]);
+    if (generated.error || cleanedRulesKey === lastRulesKey.current) return;
+    lastRulesKey.current = cleanedRulesKey;
+    onRulesChange?.(cleanedRules);
+  }, [cleanedRules, cleanedRulesKey, generated.error, onRulesChange]);
   useEffect(
     () => onValidityChange?.(!generated.error),
     [generated.error, onValidityChange],

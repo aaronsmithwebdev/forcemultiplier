@@ -147,7 +147,7 @@ test("included audiences add their saved exclusions to campaign previews", async
   );
 });
 
-test("category inclusion and preference exclusions share the recipient query", async (t) => {
+test("category inclusion defaults unset preferences in and preference exclusions share the recipient query", async (t) => {
   const { queries } = setup(t);
   mock(t, db.preferenceCategory, "count", async () => 2);
   await previewCampaignRecipients("campaign-1", {
@@ -155,8 +155,18 @@ test("category inclusion and preference exclusions share the recipient query", a
     preferenceCategoryId: "category-a",
     preferenceExclusionIds: ["category-b"],
   });
-  assert.match(queries[0].sql, /"categoryMissing"/);
-  assert.match(queries[0].sql, /"preferenceExcluded"/);
+  assert.match(
+    queries[0].sql,
+    /EXISTS \(\s*SELECT 1 FROM "forcemultiplier"\."CategoryPreference" cp\s*WHERE cp\.email=i\.email AND cp\."categoryId"=\? AND NOT cp\."optedIn"\s*\) AS "categoryMissing"/,
+  );
+  assert.doesNotMatch(
+    queries[0].sql,
+    /NOT EXISTS \(\s*SELECT 1 FROM "forcemultiplier"\."CategoryPreference" cp\s*WHERE cp\.email=i\.email AND cp\."categoryId"=\? AND cp\."optedIn"/,
+  );
+  assert.match(
+    queries[0].sql,
+    /EXISTS \(\s*SELECT 1 FROM "forcemultiplier"\."CategoryPreference" cp\s*WHERE cp\.email=i\.email AND cp\."categoryId" IN \(\?\) AND cp\."optedIn"\s*\) AS "preferenceExcluded"/,
+  );
   assert.ok(queries[0].values.includes("category-a"));
   assert.ok(queries[0].values.includes("category-b"));
 });

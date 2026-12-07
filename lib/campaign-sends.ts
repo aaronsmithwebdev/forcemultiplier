@@ -358,9 +358,9 @@ export async function recipientRows(
       ) AS "deliveryBlocked",
       ${
         preferenceCategoryId
-          ? Prisma.sql`NOT EXISTS (
+          ? Prisma.sql`EXISTS (
         SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
-        WHERE cp.email=i.email AND cp."categoryId"=${preferenceCategoryId} AND cp."optedIn"
+        WHERE cp.email=i.email AND cp."categoryId"=${preferenceCategoryId} AND NOT cp."optedIn"
       )`
           : Prisma.sql`FALSE`
       } AS "categoryMissing",
@@ -1018,9 +1018,9 @@ export async function newlySuppressedCount(sendId: string) {
               AND consent."consentAt" > u."optOutAt"
               AND consent."createdAt" > u."discoveredAt"
           )
-      ) OR (send."preferenceCategoryId" IS NOT NULL AND NOT EXISTS (
+      ) OR (send."preferenceCategoryId" IS NOT NULL AND send."preferenceCategoryId" <> '' AND EXISTS (
         SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
-        WHERE cp.email=r.email AND cp."categoryId"=send."preferenceCategoryId" AND cp."optedIn"
+        WHERE cp.email=r.email AND cp."categoryId"=send."preferenceCategoryId" AND NOT cp."optedIn"
       )) OR EXISTS (
         SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
         WHERE cp.email=r.email AND cp."categoryId"=ANY(send."preferenceExclusionIds") AND cp."optedIn"
