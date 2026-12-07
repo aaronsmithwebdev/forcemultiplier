@@ -6,7 +6,6 @@ const steps = [
   ["design", "Design email"],
   ["settings", "Send settings"],
   ["audience", "Select audience"],
-  ["results", "Results"],
 ] as const;
 
 export function CampaignSteps({

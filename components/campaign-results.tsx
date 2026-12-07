@@ -15,7 +15,6 @@ import {
   X,
 } from "lucide-react";
 import { api, Button, Empty, Loading, Notice } from "./common";
-import { CampaignSteps } from "./campaign-steps";
 import { useDate } from "./time-zone";
 
 type Summary = {
@@ -302,7 +301,6 @@ export function CampaignResults({ id }: { id: string }) {
         <Link href="/campaigns" className="back-link">
           <ArrowLeft size={15} /> Campaigns
         </Link>
-        <CampaignSteps id={id} current="results" />
         <section className="card">
           <Loading />
         </section>
@@ -368,7 +366,6 @@ export function CampaignResults({ id }: { id: string }) {
       <Link href="/campaigns" className="back-link">
         <ArrowLeft size={15} /> Campaigns
       </Link>
-      <CampaignSteps id={id} current="results" />
 
       <div className="campaign-results-header">
         <div>
