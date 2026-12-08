@@ -175,7 +175,10 @@ import {
   createCampaign,
   deleteCampaign,
   getCampaign,
+  getCampaignVersion,
   listCampaigns,
+  listCampaignVersions,
+  restoreCampaignVersion,
   saveCampaign,
 } from "@/lib/campaigns";
 import {
@@ -962,6 +965,19 @@ async function handle(
           201,
         );
       }
+      if (p[2] === "versions" && p.length === 3 && method === "GET")
+        return json(await listCampaignVersions(id));
+      if (p[2] === "versions" && p[3] && p.length === 4 && method === "GET")
+        return json(await getCampaignVersion(id, templateId.parse(p[3])));
+      if (
+        p[2] === "versions" &&
+        p[3] &&
+        p[4] === "restore" &&
+        method === "POST"
+      )
+        return json(
+          await restoreCampaignVersion(id, templateId.parse(p[3]), user.id),
+        );
       if (p.length === 2 && method === "GET")
         return json(await getCampaign(id));
       if (p.length === 2 && method === "PATCH") {
@@ -987,10 +1003,14 @@ async function handle(
           })
           .parse(await body(request, 2_000_000));
         return json(
-          await saveCampaign(id, {
-            ...data,
-            content: data.content as unknown as TemplateContent | undefined,
-          }),
+          await saveCampaign(
+            id,
+            {
+              ...data,
+              content: data.content as unknown as TemplateContent | undefined,
+            },
+            user.id,
+          ),
         );
       }
       if (p.length === 2 && method === "DELETE")

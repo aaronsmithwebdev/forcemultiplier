@@ -1,6 +1,7 @@
 import type { TemplaticalEditor } from "@templatical/editor";
 import { lintTemplate, type LintIssue } from "@templatical/quality";
 import type { Block, ImageBlock, TemplateContent } from "@templatical/types";
+import { EditorUndoStack, isTextInputTarget } from "../lib/editor-history";
 import {
   computeDraggedColumnWidths,
   findSectionBlock,
@@ -33,10 +34,16 @@ const COLUMN_RESIZER_BADGE_CLASS = "fm-column-resizer-badge";
 const IMAGE_RESIZE_BOX_CLASS = "fm-image-resize-box";
 const IMAGE_RESIZE_HANDLE_CLASS = "fm-image-resize-handle";
 const IMAGE_RESIZE_BADGE_CLASS = "fm-image-resize-badge";
+const HISTORY_CONTROLS_CLASS = "fm-history-controls";
+const HISTORY_BUTTON_CLASS = "fm-history-btn";
 const MIN_IMAGE_WIDTH = 20;
 const FULL_WIDTH_SNAP_PX = 6;
 const SECTION_ICON_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></svg>';
+const UNDO_ICON_SVG =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>';
+const REDO_ICON_SVG =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>';
 
 const SECTION_COLUMNS_OPTION_VALUES = ["1", "2", "3", "1-2", "2-1"];
 
@@ -416,7 +423,106 @@ img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }
 .tpl-block[data-tpl-picked] .${IMAGE_RESIZE_BOX_CLASS} {
   display: none !important;
 }
+.${HISTORY_CONTROLS_CLASS} {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--tpl-border, #e2e8f0);
+  border-radius: var(--tpl-radius-sm, 6px);
+  background: var(--tpl-bg, #ffffff);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.${HISTORY_BUTTON_CLASS} {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--tpl-text, #0f172a);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+}
+.${HISTORY_BUTTON_CLASS} + .${HISTORY_BUTTON_CLASS} {
+  border-left: 1px solid var(--tpl-border, #e2e8f0);
+}
+.${HISTORY_BUTTON_CLASS}:hover:not(:disabled) {
+  background: var(--tpl-bg-hover, #f1f5f9);
+}
+.${HISTORY_BUTTON_CLASS}:focus-visible {
+  outline: none;
+  box-shadow: inset var(--tpl-ring, 0 0 0 2px rgba(37, 98, 72, 0.35));
+}
+.${HISTORY_BUTTON_CLASS}:disabled {
+  color: var(--tpl-text-muted, #94a3b8);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.tpl-preview-mode .${HISTORY_CONTROLS_CLASS} {
+  display: none !important;
+}
 `;
+
+export function syncHistoryControls(
+  root: ParentNode,
+  state: {
+    canUndo: boolean;
+    canRedo: boolean;
+    disabled?: boolean;
+    isMac?: boolean;
+  },
+  doc = document,
+) {
+  const headerLeft = root.querySelector<HTMLElement>(".tpl-header-left");
+  if (!headerLeft) return;
+  let group = headerLeft.querySelector<HTMLElement>(
+    `:scope > .${HISTORY_CONTROLS_CLASS}`,
+  );
+  if (!group) {
+    group = doc.createElement("div");
+    group.className = HISTORY_CONTROLS_CLASS;
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Undo and redo");
+
+    const isMac = state.isMac ?? false;
+    const undoBtn = doc.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = HISTORY_BUTTON_CLASS;
+    undoBtn.setAttribute("data-history-action", "undo");
+    undoBtn.setAttribute("data-testid", "fm-undo-button");
+    undoBtn.setAttribute("aria-label", "Undo");
+    undoBtn.title = isMac ? "Undo (⌘Z)" : "Undo (Ctrl+Z)";
+    undoBtn.innerHTML = UNDO_ICON_SVG;
+
+    const redoBtn = doc.createElement("button");
+    redoBtn.type = "button";
+    redoBtn.className = HISTORY_BUTTON_CLASS;
+    redoBtn.setAttribute("data-history-action", "redo");
+    redoBtn.setAttribute("data-testid", "fm-redo-button");
+    redoBtn.setAttribute("aria-label", "Redo");
+    redoBtn.title = isMac ? "Redo (⇧⌘Z)" : "Redo (Ctrl+Y)";
+    redoBtn.innerHTML = REDO_ICON_SVG;
+
+    group.appendChild(undoBtn);
+    group.appendChild(redoBtn);
+    headerLeft.appendChild(group);
+  }
+
+  const undoBtn = group.querySelector<HTMLButtonElement>(
+    '[data-history-action="undo"]',
+  );
+  const redoBtn = group.querySelector<HTMLButtonElement>(
+    '[data-history-action="redo"]',
+  );
+  const undoDisabled = Boolean(state.disabled || !state.canUndo);
+  const redoDisabled = Boolean(state.disabled || !state.canRedo);
+  if (undoBtn && undoBtn.disabled !== undoDisabled)
+    undoBtn.disabled = undoDisabled;
+  if (redoBtn && redoBtn.disabled !== redoDisabled)
+    redoBtn.disabled = redoDisabled;
+}
 
 export function syncSectionTabs(root: ParentNode, doc = document) {
   for (const section of root.querySelectorAll<HTMLElement>(
@@ -659,20 +765,224 @@ export function syncImageResizeHandles(
   }
 }
 
+export const AUTO_SAVE_DEBOUNCE_MS = 2000;
+
+export type SaveSerializer<TArgs extends unknown[], TResult> = {
+  save: (...args: TArgs) => Promise<TResult>;
+  isBusy: () => boolean;
+  flush: (editor: TemplaticalEditor | null) => Promise<void>;
+};
+
+export function createSaveSerializer<TArgs extends unknown[], TResult>(
+  saveFn: (...args: TArgs) => Promise<TResult>,
+): SaveSerializer<TArgs, TResult> {
+  let inFlight: Promise<unknown> | null = null;
+  return {
+    save(...args: TArgs): Promise<TResult> {
+      const previous = inFlight;
+      const run = (
+        previous ? previous.catch(() => {}) : Promise.resolve()
+      ).then(() => saveFn(...args));
+      inFlight = run;
+      return run.finally(() => {
+        if (inFlight === run) inFlight = null;
+      });
+    },
+    isBusy() {
+      return inFlight !== null;
+    },
+    async flush(editor: TemplaticalEditor | null) {
+      if (inFlight) {
+        await inFlight;
+      }
+      if (editor?.isDirty()) {
+        await editor.save();
+      }
+    },
+  };
+}
+
+export type CustomizeTemplaticalOptions = {
+  history?: EditorUndoStack<TemplateContent>;
+  onContentRestored?: (content: TemplateContent) => void;
+};
+
 export function customizeTemplaticalEditor(
   container: HTMLElement,
   editor: TemplaticalEditor,
+  options?: CustomizeTemplaticalOptions,
 ) {
-  // shortcut: Depends on Templatical's badge/section/image markup; use its API when it exposes issue text, parent-section selection, and image resize hooks.
+  // shortcut: Depends on Templatical's badge/section/image/header markup; use its API when it exposes issue text, parent-section selection, undo/redo controls, and updateBlock().
   const root = container.shadowRoot ?? container;
   // Templatical adds 96px of stage background on each side of the email.
-  // ponytail: Uses SDK markup until it exposes a canvas-stage width option, section handle, and updateBlock() API (setContent bypasses Templatical's undo stack).
+  // ponytail: Uses SDK markup + host-managed undo stack until Templatical exposes canvas-stage width, header undo/redo buttons, and updateBlock().
   const style = document.createElement("style");
   style.textContent = CUSTOM_EDITOR_CSS;
   root.appendChild(style);
+  const history = options?.history ?? new EditorUndoStack<TemplateContent>();
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  let nativeUndoTimer: ReturnType<typeof setTimeout> | undefined;
+  let isApplyingHistory = false;
+  let nativeUndoPending = false;
+  let pendingCoalesceKey: string | null = null;
   let activeDragCleanup: (() => void) | null = null;
   let clearSuppressedClick: (() => void) | null = null;
+
+  history.seedIfEmpty(editor.getContent());
+
+  function isVersionPreviewing() {
+    return (
+      root.querySelector('[data-testid="version-preview-banner"]') !== null
+    );
+  }
+
+  function hasOpenModal() {
+    return (
+      document.querySelector('[role="dialog"][aria-modal="true"]') !== null ||
+      root.querySelector('[role="dialog"][aria-modal="true"]') !== null
+    );
+  }
+
+  function getActiveCoalesceKey(): string | null {
+    const active = (
+      root instanceof ShadowRoot ? root.activeElement : document.activeElement
+    ) as HTMLElement | null;
+    if (!active) return null;
+    if (active.isContentEditable) {
+      const block = active.closest<HTMLElement>(".tpl-block[data-block-id]");
+      return `text:${block?.dataset.blockId ?? "editable"}`;
+    }
+    if (active.tagName === "TEXTAREA") return "input:textarea";
+    if (active.tagName === "INPUT") {
+      const type = (active as HTMLInputElement).type?.toLowerCase() || "text";
+      return `input:${type}:${active.getAttribute("aria-label") ?? active.id ?? ""}`;
+    }
+    return null;
+  }
+
+  function renderHistoryControls() {
+    syncHistoryControls(
+      root,
+      {
+        canUndo: history.canUndo,
+        canRedo: history.canRedo,
+        disabled: isVersionPreviewing(),
+        isMac,
+      },
+      document,
+    );
+  }
+
+  function captureSnapshot(coalesceKey?: string | null) {
+    if (isApplyingHistory || activeDragCleanup || isVersionPreviewing()) {
+      renderHistoryControls();
+      return;
+    }
+    const content = editor.getContent();
+    const useNativeUndo = nativeUndoPending;
+    if (useNativeUndo) {
+      nativeUndoPending = false;
+      clearTimeout(nativeUndoTimer);
+      nativeUndoTimer = undefined;
+    }
+    history.record(content, {
+      coalesceKey: useNativeUndo ? null : (coalesceKey ?? null),
+      nativeUndo: useNativeUndo,
+    });
+    renderHistoryControls();
+  }
+
+  function scheduleHistoryCapture(coalesceKey?: string | null, delay = 50) {
+    if (isApplyingHistory || activeDragCleanup || isVersionPreviewing()) return;
+    if (coalesceKey !== undefined) {
+      pendingCoalesceKey = coalesceKey;
+    }
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(() => {
+      historyTimer = undefined;
+      const key = pendingCoalesceKey;
+      pendingCoalesceKey = null;
+      captureSnapshot(key);
+    }, delay);
+  }
+
+  function flushHistoryCapture() {
+    clearTimeout(historyTimer);
+    historyTimer = undefined;
+    const key = pendingCoalesceKey;
+    pendingCoalesceKey = null;
+    captureSnapshot(key);
+  }
+
+  function applyHistoryAction(action: "undo" | "redo") {
+    if (activeDragCleanup || isVersionPreviewing()) return;
+    flushHistoryCapture();
+    const target = action === "undo" ? history.undo() : history.redo();
+    if (!target) {
+      renderHistoryControls();
+      return;
+    }
+    isApplyingHistory = true;
+    try {
+      editor.setContent(target);
+      const synced = editor.getContent();
+      history.syncCurrent(synced);
+      options?.onContentRestored?.(synced);
+    } finally {
+      isApplyingHistory = false;
+    }
+    renderHistoryControls();
+    const syncAfterHistory = () => {
+      syncSectionTabs(root);
+      syncSectionColumnResizers(
+        root,
+        editor.getContent().blocks,
+        document,
+        observeResizeTarget,
+      );
+      syncImageResizeHandles(root, document, observeResizeTarget);
+      renderHistoryControls();
+    };
+    void Promise.resolve().then(syncAfterHistory);
+    requestAnimationFrame(syncAfterHistory);
+  }
+
+  function onDocumentKeyDown(event: KeyboardEvent) {
+    if (!container.isConnected || activeDragCleanup || hasOpenModal()) return;
+    const modifier = event.metaKey || event.ctrlKey;
+    if (!modifier || event.altKey) return;
+    const key = event.key.toLowerCase();
+    const isUndoKey = key === "z" && !event.shiftKey;
+    const isRedoKey =
+      (key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey);
+    if (!isUndoKey && !isRedoKey) return;
+
+    if (isVersionPreviewing()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+
+    if (isTextInputTarget(event)) {
+      if (isUndoKey) {
+        nativeUndoPending = true;
+        clearTimeout(nativeUndoTimer);
+        nativeUndoTimer = setTimeout(() => {
+          nativeUndoPending = false;
+          nativeUndoTimer = undefined;
+        }, 300);
+      }
+      return;
+    }
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    applyHistoryAction(isUndoKey ? "undo" : "redo");
+  }
 
   const observedElements = new WeakSet<Element>();
   const resizeObserver =
@@ -699,6 +1009,7 @@ export function customizeTemplaticalEditor(
   function update() {
     const content = editor.getContent();
     syncSectionTabs(root);
+    renderHistoryControls();
     if (!activeDragCleanup) {
       syncSectionColumnResizers(
         root,
@@ -756,7 +1067,21 @@ export function customizeTemplaticalEditor(
     }
   }
 
-  function onRootClick() {
+  function onRootClick(event: Event) {
+    if (event.target instanceof Element) {
+      const historyBtn = event.target.closest<HTMLButtonElement>(
+        `.${HISTORY_BUTTON_CLASS}[data-history-action]`,
+      );
+      if (historyBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        const action = historyBtn.dataset.historyAction;
+        if (action === "undo" || action === "redo") {
+          applyHistoryAction(action);
+        }
+        return;
+      }
+    }
     if (!activeDragCleanup) {
       requestAnimationFrame(() => {
         syncImageResizeHandles(root, document, observeResizeTarget);
@@ -768,6 +1093,26 @@ export function customizeTemplaticalEditor(
         );
       });
     }
+  }
+
+  function onRootInput() {
+    scheduleHistoryCapture(getActiveCoalesceKey() ?? "input:control", 60);
+  }
+
+  function onRootPointerUp() {
+    if (!activeDragCleanup) {
+      scheduleHistoryCapture(null, 40);
+    }
+  }
+
+  function onRootKeyUp(event: Event) {
+    if (!(event instanceof KeyboardEvent)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    scheduleHistoryCapture(getActiveCoalesceKey(), 60);
+  }
+
+  function onRootFocusOut() {
+    scheduleHistoryCapture(null, 40);
   }
 
   function swallowNextClick() {
@@ -889,6 +1234,7 @@ export function customizeTemplaticalEditor(
         );
         if (updated.changed) {
           editor.setContent(updated.content);
+          captureSnapshot(null);
         }
       } else {
         leftCol.style.width = originalLeftWidth;
@@ -941,7 +1287,10 @@ export function customizeTemplaticalEditor(
   }
 
   function onSidebarChange(event: Event) {
-    if (!isSectionColumnsSelect(event.target)) return;
+    if (!isSectionColumnsSelect(event.target)) {
+      scheduleHistoryCapture(null, 40);
+      return;
+    }
     const selectedSection = root.querySelector<HTMLElement>(
       '.tpl-block[data-block-type="section"].tpl-block--selected[data-block-id]',
     );
@@ -957,6 +1306,7 @@ export function customizeTemplaticalEditor(
       if (updated.changed) {
         editor.setContent(updated.content);
       }
+      captureSnapshot(null);
       syncSectionColumnResizers(
         root,
         editor.getContent().blocks,
@@ -1079,6 +1429,7 @@ export function customizeTemplaticalEditor(
         );
         if (updated.changed) {
           editor.setContent(updated.content);
+          captureSnapshot(null);
         }
       }
       if (hasMoved) {
@@ -1148,7 +1499,9 @@ export function customizeTemplaticalEditor(
       (record) =>
         record.target instanceof Element &&
         (record.target.closest(`.${IMAGE_RESIZE_BOX_CLASS}`) !== null ||
-          record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null),
+          record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null ||
+          record.target.closest(`.${HISTORY_CONTROLS_CLASS}`) !== null ||
+          record.target.closest(`.${SECTION_TAB_RAIL_CLASS}`) !== null),
     );
     if (onlyOverlay) return;
     // Re-apply custom section widths synchronously (before paint) whenever Vue re-renders a section.
@@ -1160,6 +1513,10 @@ export function customizeTemplaticalEditor(
         observeResizeTarget,
       );
     }
+    if (!isApplyingHistory) {
+      scheduleHistoryCapture(getActiveCoalesceKey(), 60);
+    }
+    renderHistoryControls();
     schedule();
   });
   observer.observe(root, {
@@ -1171,9 +1528,15 @@ export function customizeTemplaticalEditor(
   });
   root.addEventListener("mouseover", onMouseOver);
   root.addEventListener("pointerdown", onPointerDown);
+  root.addEventListener("pointerup", onRootPointerUp);
   root.addEventListener("click", onRootClick);
+  root.addEventListener("input", onRootInput);
   root.addEventListener("change", onSidebarChange);
+  root.addEventListener("keyup", onRootKeyUp);
+  root.addEventListener("focusout", onRootFocusOut);
   root.addEventListener("load", onImageLoad, true);
+  document.addEventListener("keydown", onDocumentKeyDown, true);
+  renderHistoryControls();
   schedule();
 
   return () => {
@@ -1186,6 +1549,8 @@ export function customizeTemplaticalEditor(
       rail.remove();
     for (const resizer of root.querySelectorAll(`.${COLUMN_RESIZER_CLASS}`))
       resizer.remove();
+    for (const controls of root.querySelectorAll(`.${HISTORY_CONTROLS_CLASS}`))
+      controls.remove();
     for (const col of root.querySelectorAll<HTMLElement>(
       '[data-fm-custom-width="true"]',
     )) {
@@ -1195,9 +1560,16 @@ export function customizeTemplaticalEditor(
       box.remove();
     root.removeEventListener("mouseover", onMouseOver);
     root.removeEventListener("pointerdown", onPointerDown);
+    root.removeEventListener("pointerup", onRootPointerUp);
     root.removeEventListener("click", onRootClick);
+    root.removeEventListener("input", onRootInput);
     root.removeEventListener("change", onSidebarChange);
+    root.removeEventListener("keyup", onRootKeyUp);
+    root.removeEventListener("focusout", onRootFocusOut);
     root.removeEventListener("load", onImageLoad, true);
+    document.removeEventListener("keydown", onDocumentKeyDown, true);
     clearTimeout(timer);
+    clearTimeout(historyTimer);
+    clearTimeout(nativeUndoTimer);
   };
 }

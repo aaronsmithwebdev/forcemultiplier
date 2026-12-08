@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Eye } from "lucide-react";
 import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { MergeTag, TemplateContent } from "@templatical/types";
@@ -12,7 +13,13 @@ import { templateMediaProvider } from "./template-media";
 import { FooterPicker, type FooterOption } from "./footer-picker";
 import { FooterPreview } from "./footer-preview";
 import { footerLayout } from "@/lib/email-layout";
-import { customizeTemplaticalEditor } from "./templatical-editor";
+import { EditorUndoStack } from "@/lib/editor-history";
+import {
+  AUTO_SAVE_DEBOUNCE_MS,
+  createSaveSerializer,
+  customizeTemplaticalEditor,
+  type SaveSerializer,
+} from "./templatical-editor";
 import { TEMPLATICAL_CUSTOM_BLOCKS } from "@/lib/custom-social-icons";
 import {
   MergeTagHelp,
@@ -21,8 +28,15 @@ import {
 } from "./merge-tag-picker";
 
 export function CampaignEditor({ id, email }: { id: string; email: string }) {
+  const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<TemplaticalEditor | null>(null);
+  const historyCampaignIdRef = useRef(id);
+  const historyRef = useRef(new EditorUndoStack<TemplateContent>());
+  const saveSerializerRef = useRef<SaveSerializer<
+    [string, Partial<{ name: string; content: TemplateContent }>],
+    unknown
+  > | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -50,11 +64,23 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
 
   useEffect(() => {
     if (!container.current) return;
+    if (historyCampaignIdRef.current !== id) {
+      historyCampaignIdRef.current = id;
+      historyRef.current = new EditorUndoStack<TemplateContent>();
+    }
     setLoading(true);
     let cancelled = false;
     let editor: TemplaticalEditor | null = null;
     let stopIssueTooltips = () => {};
     let stopMergeTagCapture = () => {};
+    const saveSerializer = createSaveSerializer(
+      (
+        campaignId: string,
+        patch: Partial<{ name: string; content: TemplateContent }>,
+      ) => api(`campaigns/${campaignId}`, "PATCH", patch),
+    );
+    saveSerializerRef.current = saveSerializer;
+
     async function mount() {
       try {
         const [tags, campaign, footerRows]: [
@@ -97,6 +123,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
           },
           media: templateMediaProvider(),
           customBlocks: TEMPLATICAL_CUSTOM_BLOCKS,
+          changeDebounce: AUTO_SAVE_DEBOUNCE_MS,
           templates: {
             load: async (campaignId) => {
               return campaignId === id
@@ -104,11 +131,25 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
                 : api(`campaigns/${campaignId}`);
             },
             create: false,
-            save: (
-              campaignId: string,
-              patch: Partial<{ name: string; content: TemplateContent }>,
-            ) => api(`campaigns/${campaignId}`, "PATCH", patch),
-            autoSave: false,
+            save: saveSerializer.save,
+            autoSave: true,
+            onSaved: () => setError(""),
+          },
+          versionHistory: {
+            list: (campaignId) => api(`campaigns/${campaignId}/versions`),
+            get: async (campaignId, versionId) =>
+              (await api(`campaigns/${campaignId}/versions/${versionId}`))
+                .content,
+            create: false,
+            restore: (campaignId, versionId) =>
+              api(
+                `campaigns/${campaignId}/versions/${versionId}/restore`,
+                "POST",
+              ),
+            onRestored: (restored) => {
+              setError("");
+              setDesignContent(restored.content);
+            },
           },
           lint: {},
           htmlBlockPreview: true,
@@ -127,13 +168,21 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
         }
         editor = instance;
         editorRef.current = instance;
-        stopIssueTooltips = customizeTemplaticalEditor(
-          container.current!,
-          instance,
-        );
-        stopMergeTagCapture = bindMergeTagContainer(container.current!);
         await editor.load(id);
-        if (!cancelled) setLoading(false);
+        if (cancelled || !container.current) {
+          instance.unmount();
+          return;
+        }
+        stopIssueTooltips = customizeTemplaticalEditor(
+          container.current,
+          instance,
+          {
+            history: historyRef.current,
+            onContentRestored: setDesignContent,
+          },
+        );
+        stopMergeTagCapture = bindMergeTagContainer(container.current);
+        setLoading(false);
       } catch (cause) {
         if (!cancelled) {
           setError((cause as Error).message);
@@ -145,6 +194,9 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     return () => {
       cancelled = true;
       editorRef.current = null;
+      if (saveSerializerRef.current === saveSerializer) {
+        saveSerializerRef.current = null;
+      }
       stopIssueTooltips();
       stopMergeTagCapture();
       closeMergeTagPicker(null);
@@ -180,6 +232,50 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     };
   }, [id, designContent, footerId, loading, changingFooter]);
 
+  async function flushPendingSave() {
+    if (saveSerializerRef.current) {
+      await saveSerializerRef.current.flush(editorRef.current);
+    } else if (editorRef.current?.isDirty()) {
+      await editorRef.current.save();
+    }
+  }
+
+  function handleGuardedNavigate(
+    href: string,
+    event: MouseEvent<HTMLAnchorElement>,
+    useHardNavigation = false,
+  ) {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return;
+    }
+    const needsFlush =
+      Boolean(editorRef.current?.isDirty()) ||
+      Boolean(saveSerializerRef.current?.isBusy());
+    if (!needsFlush) return;
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    void flushPendingSave()
+      .then(() => {
+        if (useHardNavigation) {
+          window.location.assign(href);
+        } else {
+          router.push(href);
+        }
+      })
+      .catch((cause) => {
+        setError((cause as Error).message);
+        setSaving(false);
+      });
+  }
+
   async function chooseFooter(nextId: string | null) {
     if (!editorRef.current || saving || nextId === footerId) return;
     const previousId = footerId;
@@ -188,7 +284,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     setChangingFooter(true);
     setError("");
     try {
-      await editorRef.current.save();
+      await flushPendingSave();
       await api(`campaigns/${id}`, "PATCH", { footerId: nextId });
       setPreviewHtml("");
       setFooterRevision((revision) => revision + 1);
@@ -206,7 +302,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     setSaving(true);
     setError("");
     try {
-      await editorRef.current.save();
+      await flushPendingSave();
       window.location.assign(`/campaigns/${id}/settings`);
     } catch (cause) {
       setError((cause as Error).message);
@@ -219,7 +315,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     setSavingTemplate(true);
     setError("");
     try {
-      await editorRef.current.save();
+      await flushPendingSave();
       const campaign = await api(`campaigns/${id}`);
       const template = await api("templates", "POST", {
         name: campaign.name,
@@ -244,14 +340,22 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
   return (
     <div className="template-editor-page campaign-editor-page">
       <div className="template-editor-toolbar">
-        <Link href="/campaigns" className="back-link">
+        <Link
+          href="/campaigns"
+          className="back-link"
+          onClick={(event) => handleGuardedNavigate("/campaigns", event)}
+        >
           <ArrowLeft size={15} /> Campaigns
         </Link>
         <span>
-          <Eye size={15} /> Preview here; tests need saved send settings
+          <Eye size={15} /> Changes auto-save; tests need saved send settings
         </span>
       </div>
-      <CampaignSteps id={id} current="design" />
+      <CampaignSteps
+        id={id}
+        current="design"
+        onNavigate={(href, event) => handleGuardedNavigate(href, event, true)}
+      />
       <Notice message={error} />
       {archive && (
         <section className="card archive-conversion-report">

@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { createDefaultTemplateContent } from "@templatical/types";
 import type { TemplateContent } from "@templatical/types";
 import { db } from "./db";
+import { recordContentRevision } from "./editor-revisions";
 import { getDefaultFooter } from "./email-footers";
 import { AppError } from "./errors";
 import { normalizeImportedTitleColors } from "./archive-conversion";
@@ -127,12 +128,31 @@ export async function createCampaign(
     (content as unknown as TemplateContent).settings?.preheaderText || "",
   );
   return db.campaign.create({
-    data: { name, content, preheader, footerId: footer.id, createdBy: userId },
+    data: {
+      name,
+      content,
+      preheader,
+      footerId: footer.id,
+      createdBy: userId,
+      revisions: {
+        create: {
+          content,
+          label: "Created",
+          createdBy: userId,
+          automatic: false,
+        },
+      },
+    },
     select: campaignSelect,
   });
 }
 
-export async function saveCampaign(id: string, patch: CampaignPatch) {
+export async function saveCampaign(
+  id: string,
+  patch: CampaignPatch,
+  userId?: string,
+  options?: { automatic?: boolean; label?: string; now?: Date },
+) {
   const current = await getCampaign(id);
   if (patch.footerId != null) {
     const footer = await db.emailFooter.findUnique({
@@ -155,15 +175,114 @@ export async function saveCampaign(id: string, patch: CampaignPatch) {
   }
   const preheader =
     patch.preheader ?? String(content.settings?.preheaderText || "");
-  return db.campaign.update({
-    where: { id },
-    data: {
-      ...patch,
-      preheader,
-      content: content as unknown as Prisma.InputJsonValue,
-    },
-    select: campaignSelect,
+  const contentChanged =
+    patch.content !== undefined &&
+    JSON.stringify(content) !== JSON.stringify(current.content);
+  if (!contentChanged) {
+    return db.campaign.update({
+      where: { id },
+      data: {
+        ...patch,
+        preheader,
+        content: content as unknown as Prisma.InputJsonValue,
+      },
+      select: campaignSelect,
+    });
+  }
+  const authorId = userId || "system";
+  return db.$transaction(async (tx) => {
+    await recordContentRevision(
+      {
+        findLatest: () =>
+          tx.campaignRevision.findFirst({
+            where: { campaignId: id },
+            orderBy: { createdAt: "desc" },
+            select: {
+              id: true,
+              automatic: true,
+              label: true,
+              createdBy: true,
+              createdAt: true,
+            },
+          }),
+        create: (data) =>
+          tx.campaignRevision.create({
+            data: { campaignId: id, ...data },
+          }),
+        updateContent: (revisionId, nextContent) =>
+          tx.campaignRevision.update({
+            where: { id: revisionId },
+            data: { content: nextContent },
+          }),
+      },
+      {
+        previousContent: current.content as Prisma.InputJsonValue,
+        content: content as unknown as Prisma.InputJsonValue,
+        userId: authorId,
+        automatic: options?.automatic,
+        label: options?.label,
+        now: options?.now,
+      },
+    );
+    return tx.campaign.update({
+      where: { id },
+      data: {
+        ...patch,
+        preheader,
+        content: content as unknown as Prisma.InputJsonValue,
+      },
+      select: campaignSelect,
+    });
   });
+}
+
+export async function listCampaignVersions(campaignId: string) {
+  await getCampaign(campaignId);
+  // ponytail: returns the latest 100 saved checkpoints; add cursor paging if histories grow past that.
+  const versions = await db.campaignRevision.findMany({
+    where: { campaignId },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    select: {
+      id: true,
+      createdAt: true,
+      automatic: true,
+      label: true,
+      createdBy: true,
+    },
+  });
+  return {
+    versions: versions.map((version) => ({
+      id: version.id,
+      createdAt: version.createdAt,
+      isAutomatic: version.automatic,
+      label: version.label || undefined,
+      author: { id: version.createdBy },
+    })),
+  };
+}
+
+export async function getCampaignVersion(campaignId: string, id: string) {
+  const version = await db.campaignRevision.findFirst({
+    where: { id, campaignId },
+    select: { content: true },
+  });
+  if (!version) throw new AppError("Campaign version not found.", 404);
+  return version;
+}
+
+export async function restoreCampaignVersion(
+  campaignId: string,
+  id: string,
+  userId: string,
+) {
+  const version = await getCampaignVersion(campaignId, id);
+  return saveCampaign(
+    campaignId,
+    { content: version.content as unknown as TemplateContent },
+    userId,
+    { automatic: false, label: "Restored" },
+  );
 }
 
 export async function deleteCampaign(id: string) {

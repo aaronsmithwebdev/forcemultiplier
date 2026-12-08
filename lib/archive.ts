@@ -634,6 +634,14 @@ export async function createCampaignFromArchive(id: string, userId: string) {
       conversionReport: report as unknown as Prisma.InputJsonValue,
       footerId: footer.id,
       createdBy: userId,
+      revisions: {
+        create: {
+          content: content as unknown as Prisma.InputJsonValue,
+          label: "Imported",
+          createdBy: userId,
+          automatic: false,
+        },
+      },
     },
     select: { id: true },
   });

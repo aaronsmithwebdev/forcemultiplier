@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { createDefaultTemplateContent } from "@templatical/types";
 import { db } from "./db";
+import { recordContentRevision } from "./editor-revisions";
 import { AppError } from "./errors";
 import { mergeTagCatalog } from "./template-merge-tags";
 
@@ -83,20 +84,50 @@ export async function saveTemplate(
   id: string,
   input: TemplateInput,
   userId: string,
+  options?: { automatic?: boolean; label?: string; now?: Date },
 ) {
   const current = await getTemplate(id);
   const name = input.name || current.name;
   const content = (input.content || current.content) as Prisma.InputJsonValue;
-  if (
-    name === current.name &&
-    JSON.stringify(content) === JSON.stringify(current.content)
-  )
-    return current;
+  const contentChanged =
+    input.content !== undefined &&
+    JSON.stringify(content) !== JSON.stringify(current.content);
+  if (name === current.name && !contentChanged) return current;
   return db.$transaction(async (tx) => {
-    if (input.content)
-      await tx.emailTemplateRevision.create({
-        data: { templateId: id, content, createdBy: userId },
-      });
+    if (contentChanged)
+      await recordContentRevision(
+        {
+          findLatest: () =>
+            tx.emailTemplateRevision.findFirst({
+              where: { templateId: id },
+              orderBy: { createdAt: "desc" },
+              select: {
+                id: true,
+                automatic: true,
+                label: true,
+                createdBy: true,
+                createdAt: true,
+              },
+            }),
+          create: (data) =>
+            tx.emailTemplateRevision.create({
+              data: { templateId: id, ...data },
+            }),
+          updateContent: (revisionId, nextContent) =>
+            tx.emailTemplateRevision.update({
+              where: { id: revisionId },
+              data: { content: nextContent },
+            }),
+        },
+        {
+          previousContent: current.content as Prisma.InputJsonValue,
+          content,
+          userId,
+          automatic: options?.automatic,
+          label: options?.label,
+          now: options?.now,
+        },
+      );
     return tx.emailTemplate.update({
       where: { id },
       data: { name, content },
@@ -152,5 +183,8 @@ export async function restoreTemplateVersion(
   userId: string,
 ) {
   const version = await getTemplateVersion(templateId, id);
-  return saveTemplate(templateId, { content: version.content }, userId);
+  return saveTemplate(templateId, { content: version.content }, userId, {
+    automatic: false,
+    label: "Restored",
+  });
 }

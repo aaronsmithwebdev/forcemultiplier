@@ -555,13 +555,28 @@ model Campaign {
   manualExclusions     String[]      @default([])
   exclusionRules       Json          @default("{\"conjunction\":\"AND\",\"items\":[]}")
   createdBy            String
-  createdAt            DateTime      @default(now())
-  updatedAt            DateTime      @updatedAt
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
   send                 CampaignSend?
+  revisions            CampaignRevision[]
 
   @@index([footerId])
   @@index([sourceArchiveId])
   @@index([updatedAt])
+  @@schema("forcemultiplier")
+}
+
+model CampaignRevision {
+  id         String   @id @default(cuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  content    Json
+  label      String?
+  createdBy  String
+  automatic  Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@index([campaignId, createdAt])
   @@schema("forcemultiplier")
 }
 

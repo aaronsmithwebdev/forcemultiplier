@@ -36,7 +36,23 @@ const { chromium } = require("@playwright/test");
             ],
           }),
         ];
-        window.editor = await init({ container: '#editor', content });
+        window.savedPatches = [];
+        let stored = { id: 'tpl-1', name: 'Test email', content };
+        window.editor = await init({
+          container: '#editor',
+          changeDebounce: 250,
+          templates: {
+            load: async () => JSON.parse(JSON.stringify(stored)),
+            create: false,
+            save: async (_id, patch) => {
+              window.savedPatches.push(JSON.parse(JSON.stringify(patch)));
+              stored = { ...stored, ...patch, updatedAt: new Date().toISOString() };
+              return JSON.parse(JSON.stringify(stored));
+            },
+            autoSave: true,
+          },
+        });
+        await window.editor.load('tpl-1');
         window.before = JSON.stringify(window.editor.getContent());
         window.restore = customizeTemplaticalEditor(document.querySelector('#editor'), window.editor);
         window.ready = true;
@@ -408,7 +424,86 @@ const { chromium } = require("@playwright/test");
       );
     }, `${widthsThreeCol[0]}%`);
 
+    // Verify Undo/Redo buttons and keyboard shortcuts across custom resizes, Delete key, and auto-save.
+    const historyState = () =>
+      page.evaluate(() => {
+        const root = document.querySelector("#editor").shadowRoot;
+        const undo = root.querySelector('[data-testid="fm-undo-button"]');
+        const redo = root.querySelector('[data-testid="fm-redo-button"]');
+        return {
+          undoDisabled: undo?.disabled,
+          redoDisabled: redo?.disabled,
+        };
+      });
+
+    assert.deepEqual(await historyState(), {
+      undoDisabled: false,
+      redoDisabled: true,
+    });
+
+    // Click header Undo button to revert the 3-column drag back to default widths.
+    await page.evaluate(() => {
+      document
+        .querySelector("#editor")
+        .shadowRoot.querySelector('[data-testid="fm-undo-button"]')
+        .click();
+    });
+    await page.waitForFunction(
+      () => window.editor.getContent().blocks[2].fmColumnWidths === undefined,
+    );
+    assert.deepEqual(await historyState(), {
+      undoDisabled: false,
+      redoDisabled: false,
+    });
+
+    // Redo via Ctrl+Y restores the 3-column drag widths.
+    await page.keyboard.press("Control+y");
+    await page.waitForFunction(
+      (expected) =>
+        JSON.stringify(window.editor.getContent().blocks[2].fmColumnWidths) ===
+        JSON.stringify(expected),
+      widthsThreeCol,
+    );
+
+    // Delete selected 3rd section via keyboard, then Undo once -> restored; Undo again -> reverts 3-col drag (no double-record bug).
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      root.querySelectorAll('.tpl-block[data-block-type="section"]')[2].click();
+    });
+    await page.keyboard.press("Delete");
+    await page.waitForFunction(
+      () => window.editor.getContent().blocks.length === 2,
+    );
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(
+      () =>
+        window.editor.getContent().blocks.length === 3 &&
+        window.editor.getContent().blocks[2].fmColumnWidths !== undefined,
+    );
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(
+      () => window.editor.getContent().blocks[2].fmColumnWidths === undefined,
+    );
+
+    // Verify auto-save persists the undone state and clears isDirty.
+    await page.waitForFunction(
+      () => window.savedPatches.length > 0 && !window.editor.isDirty(),
+    );
+    const lastSaved = await page.evaluate(
+      () => window.savedPatches[window.savedPatches.length - 1],
+    );
+    assert.equal(lastSaved.content.blocks.length, 3);
+    assert.equal(lastSaved.content.blocks[2].fmColumnWidths, undefined);
+
     await page.evaluate(() => window.restore());
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-history-controls"),
+      ),
+      null,
+    );
     assert.equal(
       await page.evaluate(() =>
         document
@@ -438,7 +533,7 @@ const { chromium } = require("@playwright/test");
       Math.abs(original.left + 96) < 1 && Math.abs(original.right - 96) < 1,
     );
     console.log(
-      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes and snaps to full width; custom 2- and 3-column dividers drag, cancel on Escape, reset from sidebar, and stack on mobile; cleanup restores SDK styling.",
+      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes and snaps to full width; custom 2- and 3-column dividers drag, cancel on Escape, reset from sidebar, and stack on mobile; unified Undo/Redo buttons & shortcuts work across resizes and Delete without double-record; debounced auto-save persists changes and clears dirty state; cleanup restores SDK styling.",
     );
   } finally {
     await browser?.close();
