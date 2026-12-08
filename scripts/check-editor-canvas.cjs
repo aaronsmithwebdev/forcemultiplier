@@ -87,6 +87,16 @@ const { chromium } = require("@playwright/test");
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => window.ready);
+    // Before any save has happened, no persistent Saved badge is shown.
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector('[data-testid="fm-save-status-saved"]'),
+      ),
+      null,
+    );
+
     const bounds = () =>
       page.evaluate(() => {
         const root = document.querySelector("#editor").shadowRoot;
@@ -485,7 +495,7 @@ const { chromium } = require("@playwright/test");
       () => window.editor.getContent().blocks[2].fmColumnWidths === undefined,
     );
 
-    // Verify auto-save persists the undone state and clears isDirty.
+    // Verify auto-save persists the undone state, clears isDirty, and keeps a subtle Saved check after the 3s flash ends.
     await page.waitForFunction(
       () => window.savedPatches.length > 0 && !window.editor.isDirty(),
     );
@@ -495,12 +505,35 @@ const { chromium } = require("@playwright/test");
     assert.equal(lastSaved.content.blocks.length, 3);
     assert.equal(lastSaved.content.blocks[2].fmColumnWidths, undefined);
 
+    // Wait for Templatical's 3s temporary "Saved" banner to clear, then confirm our persistent Saved check stays visible at reduced opacity.
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const tempSaved = root.querySelector('[data-testid="save-status-saved"]');
+      const persistent = root.querySelector(
+        '[data-testid="fm-save-status-saved"]',
+      );
+      return (
+        !tempSaved &&
+        persistent &&
+        getComputedStyle(persistent).display !== "none" &&
+        parseFloat(getComputedStyle(persistent).opacity) < 0.6
+      );
+    });
+
     await page.evaluate(() => window.restore());
     assert.equal(
       await page.evaluate(() =>
         document
           .querySelector("#editor")
           .shadowRoot.querySelector(".fm-history-controls"),
+      ),
+      null,
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-saved-indicator"),
       ),
       null,
     );

@@ -16,6 +16,7 @@ import {
 import {
   createSaveSerializer,
   syncHistoryControls,
+  syncSavedIndicator,
 } from "../components/templatical-editor";
 import { db } from "../lib/db";
 import { saveCampaign, restoreCampaignVersion } from "../lib/campaigns";
@@ -308,6 +309,94 @@ test("syncHistoryControls injects accessible Undo/Redo buttons idempotently and 
   );
   assert.equal(undoBtn.disabled, true);
   assert.equal(redoBtn.disabled, true);
+});
+
+test("syncSavedIndicator injects persistent Saved check idempotently when Save button exists", () => {
+  type FakeEl = {
+    tagName: string;
+    className: string;
+    innerHTML: string;
+    attrs: Record<string, string>;
+    children: FakeEl[];
+    firstChild: FakeEl | null;
+    setAttribute(name: string, value: string): void;
+    insertBefore(child: FakeEl, ref: FakeEl | null): FakeEl;
+    remove(): void;
+    querySelector(selector: string): FakeEl | null;
+  };
+  let removed = false;
+  const makeEl = (tagName: string): FakeEl => ({
+    tagName,
+    className: "",
+    innerHTML: "",
+    attrs: {},
+    children: [],
+    get firstChild() {
+      return this.children[0] ?? null;
+    },
+    setAttribute(name, value) {
+      this.attrs[name] = value;
+    },
+    insertBefore(child, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.unshift(child);
+      return child;
+    },
+    remove() {
+      removed = true;
+    },
+    querySelector(selector) {
+      if (selector === ":scope > .fm-saved-indicator") {
+        return (
+          this.children.find((c) => c.className === "fm-saved-indicator") ??
+          null
+        );
+      }
+      if (selector === '[data-testid="template-save"]') {
+        return (
+          this.children.find(
+            (c) => c.attrs["data-testid"] === "template-save",
+          ) ?? null
+        );
+      }
+      return null;
+    },
+  });
+
+  const headerRight = makeEl("div");
+  const saveButton = makeEl("button");
+  saveButton.setAttribute("data-testid", "template-save");
+  headerRight.children.push(saveButton);
+
+  const fakeRoot = {
+    querySelector(selector: string) {
+      return selector === ".tpl-header-right" ? headerRight : null;
+    },
+  } as unknown as ParentNode;
+  const fakeDoc = {
+    createElement: (tag: string) => makeEl(tag),
+  } as unknown as Document;
+
+  // Before a save has been shown, nothing is injected.
+  syncSavedIndicator(fakeRoot, false, fakeDoc);
+  assert.equal(headerRight.children.length, 1);
+
+  // Once Saved has been shown, the persistent indicator is injected idempotently.
+  syncSavedIndicator(fakeRoot, true, fakeDoc);
+  syncSavedIndicator(fakeRoot, true, fakeDoc);
+  assert.equal(headerRight.children.length, 2);
+  assert.equal(headerRight.children[0].className, "fm-saved-indicator");
+  assert.equal(
+    headerRight.children[0].attrs["data-testid"],
+    "fm-save-status-saved",
+  );
+  assert.match(headerRight.children[0].innerHTML, /Saved/);
+
+  // Removing the Save button cleans up the indicator.
+  headerRight.children.pop();
+  syncSavedIndicator(fakeRoot, true, fakeDoc);
+  assert.equal(removed, true);
 });
 
 test("recordContentRevision coalesces automatic saves within 5 minutes and preserves baseline/labeled checkpoints", async () => {

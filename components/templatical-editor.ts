@@ -36,6 +36,7 @@ const IMAGE_RESIZE_HANDLE_CLASS = "fm-image-resize-handle";
 const IMAGE_RESIZE_BADGE_CLASS = "fm-image-resize-badge";
 const HISTORY_CONTROLS_CLASS = "fm-history-controls";
 const HISTORY_BUTTON_CLASS = "fm-history-btn";
+const SAVED_INDICATOR_CLASS = "fm-saved-indicator";
 const MIN_IMAGE_WIDTH = 20;
 const FULL_WIDTH_SNAP_PX = 6;
 const SECTION_ICON_SVG =
@@ -44,6 +45,8 @@ const UNDO_ICON_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>';
 const REDO_ICON_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>';
+const SAVED_CHECK_ICON_SVG =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 
 const SECTION_COLUMNS_OPTION_VALUES = ["1", "2", "3", "1-2", "2-1"];
 
@@ -463,7 +466,46 @@ img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }
 .tpl-preview-mode .${HISTORY_CONTROLS_CLASS} {
   display: none !important;
 }
+.${SAVED_INDICATOR_CLASS} {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--tpl-success, #16a34a);
+  opacity: 0.45;
+  white-space: nowrap;
+}
+.tpl-header-right:has(> .tpl-status) > .${SAVED_INDICATOR_CLASS},
+.tpl-header-right:has(> [data-testid="template-save"]:disabled) > .${SAVED_INDICATOR_CLASS} {
+  display: none;
+}
 `;
+
+export function syncSavedIndicator(
+  root: ParentNode,
+  hasShownSaved: boolean,
+  doc = document,
+) {
+  const headerRight = root.querySelector<HTMLElement>(".tpl-header-right");
+  if (!headerRight) return;
+  const hasSave =
+    headerRight.querySelector('[data-testid="template-save"]') !== null;
+  const existing = headerRight.querySelector<HTMLElement>(
+    `:scope > .${SAVED_INDICATOR_CLASS}`,
+  );
+  if (!hasSave || !hasShownSaved) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const indicator = doc.createElement("div");
+  indicator.className = SAVED_INDICATOR_CLASS;
+  indicator.setAttribute("data-testid", "fm-save-status-saved");
+  indicator.setAttribute("aria-live", "polite");
+  indicator.innerHTML = `${SAVED_CHECK_ICON_SVG}<span>Saved</span>`;
+  headerRight.insertBefore(indicator, headerRight.firstChild);
+}
 
 export function syncHistoryControls(
   root: ParentNode,
@@ -827,6 +869,7 @@ export function customizeTemplaticalEditor(
   let historyTimer: ReturnType<typeof setTimeout> | undefined;
   let nativeUndoTimer: ReturnType<typeof setTimeout> | undefined;
   let isApplyingHistory = false;
+  let hasShownSaved = false;
   let nativeUndoPending = false;
   let pendingCoalesceKey: string | null = null;
   let activeDragCleanup: (() => void) | null = null;
@@ -862,6 +905,13 @@ export function customizeTemplaticalEditor(
       return `input:${type}:${active.getAttribute("aria-label") ?? active.id ?? ""}`;
     }
     return null;
+  }
+
+  function refreshSavedIndicator() {
+    if (root.querySelector('[data-testid="save-status-saved"]') !== null) {
+      hasShownSaved = true;
+    }
+    syncSavedIndicator(root, hasShownSaved, document);
   }
 
   function renderHistoryControls() {
@@ -1009,6 +1059,7 @@ export function customizeTemplaticalEditor(
   function update() {
     const content = editor.getContent();
     syncSectionTabs(root);
+    refreshSavedIndicator();
     renderHistoryControls();
     if (!activeDragCleanup) {
       syncSectionColumnResizers(
@@ -1501,6 +1552,7 @@ export function customizeTemplaticalEditor(
         (record.target.closest(`.${IMAGE_RESIZE_BOX_CLASS}`) !== null ||
           record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null ||
           record.target.closest(`.${HISTORY_CONTROLS_CLASS}`) !== null ||
+          record.target.closest(`.${SAVED_INDICATOR_CLASS}`) !== null ||
           record.target.closest(`.${SECTION_TAB_RAIL_CLASS}`) !== null),
     );
     if (onlyOverlay) return;
@@ -1516,6 +1568,7 @@ export function customizeTemplaticalEditor(
     if (!isApplyingHistory) {
       scheduleHistoryCapture(getActiveCoalesceKey(), 60);
     }
+    refreshSavedIndicator();
     renderHistoryControls();
     schedule();
   });
@@ -1536,6 +1589,7 @@ export function customizeTemplaticalEditor(
   root.addEventListener("focusout", onRootFocusOut);
   root.addEventListener("load", onImageLoad, true);
   document.addEventListener("keydown", onDocumentKeyDown, true);
+  refreshSavedIndicator();
   renderHistoryControls();
   schedule();
 
@@ -1551,6 +1605,8 @@ export function customizeTemplaticalEditor(
       resizer.remove();
     for (const controls of root.querySelectorAll(`.${HISTORY_CONTROLS_CLASS}`))
       controls.remove();
+    for (const indicator of root.querySelectorAll(`.${SAVED_INDICATOR_CLASS}`))
+      indicator.remove();
     for (const col of root.querySelectorAll<HTMLElement>(
       '[data-fm-custom-width="true"]',
     )) {
