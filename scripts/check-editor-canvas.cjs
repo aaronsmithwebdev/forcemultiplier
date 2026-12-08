@@ -9,10 +9,18 @@ const { chromium } = require("@playwright/test");
     stdin: {
       contents: `
         import { init } from '@templatical/editor';
-        import { createDefaultTemplateContent, createSectionBlock, createParagraphBlock } from '@templatical/types';
+        import { createDefaultTemplateContent, createSectionBlock, createParagraphBlock, createImageBlock } from '@templatical/types';
         import { customizeTemplaticalEditor } from './components/templatical-editor';
+        const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#256248"/></svg>');
         const content = createDefaultTemplateContent();
-        content.blocks = [createSectionBlock({ children: [[createParagraphBlock({content: '<p>Edge to edge</p>'})]] })];
+        content.blocks = [
+          createSectionBlock({
+            children: [[
+              createParagraphBlock({ content: '<p>Edge to edge</p>' }),
+              createImageBlock({ src: svg, alt: 'Sample graphic', width: 300, align: 'center' }),
+            ]],
+          }),
+        ];
         window.editor = await init({ container: '#editor', content });
         window.before = JSON.stringify(window.editor.getContent());
         window.restore = customizeTemplaticalEditor(document.querySelector('#editor'), window.editor);
@@ -123,6 +131,95 @@ const { chromium } = require("@playwright/test");
       ),
       true,
     );
+
+    // Switch back to Desktop viewport before testing image corner drag resize.
+    await page
+      .locator("button")
+      .filter({ hasText: /^Desktop$/ })
+      .click();
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return (
+        root.querySelector('[data-testid="canvas-wrapper"]').getAnimations()
+          .length === 0
+      );
+    });
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      root.querySelector('.tpl-block[data-block-type="image"]').click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const box = root.querySelector(".fm-image-resize-box");
+      return box && getComputedStyle(box).display === "block";
+    });
+
+    const getImageWidth = () =>
+      page.evaluate(() => {
+        const section = window.editor.getContent().blocks[0];
+        return section.children[0][1].width;
+      });
+
+    // Drag bottom-right corner left by 50px on a centered 300px image -> 200px.
+    const seHandle = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const rect = root
+        .querySelector('.fm-image-resize-handle[data-corner="se"]')
+        .getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(seHandle.x, seHandle.y);
+    await page.mouse.down();
+    await page.mouse.move(seHandle.x - 50, seHandle.y - 25, { steps: 6 });
+    const liveBadge = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return root.querySelector(".fm-image-resize-badge")?.textContent;
+    });
+    assert.equal(liveBadge, "200px");
+    await page.mouse.up();
+
+    assert.equal(await getImageWidth(), 200);
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector('.tpl-block[data-block-type="image"]')
+          .classList.contains("tpl-block--selected"),
+      ),
+      true,
+    );
+
+    // Pressing Escape during drag cancels without changing width.
+    const seAfterShrink = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const rect = root
+        .querySelector('.fm-image-resize-handle[data-corner="se"]')
+        .getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(seAfterShrink.x, seAfterShrink.y);
+    await page.mouse.down();
+    await page.mouse.move(seAfterShrink.x + 60, seAfterShrink.y + 30, {
+      steps: 4,
+    });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await getImageWidth(), 200);
+
+    // Dragging outward past column width snaps to full width.
+    await page.mouse.move(seAfterShrink.x, seAfterShrink.y);
+    await page.mouse.down();
+    await page.mouse.move(seAfterShrink.x + 260, seAfterShrink.y + 100, {
+      steps: 6,
+    });
+    const fullBadge = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return root.querySelector(".fm-image-resize-badge")?.textContent;
+    });
+    assert.equal(fullBadge, "Full width");
+    await page.mouse.up();
+    assert.equal(await getImageWidth(), "full");
+
     await page.evaluate(() => window.restore());
     assert.equal(
       await page.evaluate(() =>
@@ -132,12 +229,20 @@ const { chromium } = require("@playwright/test");
       ),
       null,
     );
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-image-resize-box"),
+      ),
+      null,
+    );
     const original = await bounds();
     assert.ok(
       Math.abs(original.left + 96) < 1 && Math.abs(original.right - 96) < 1,
     );
     console.log(
-      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; content preserved; cleanup restores SDK styling.",
+      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes, cancels on Escape, and snaps to full width; cleanup restores SDK styling.",
     );
   } finally {
     await browser?.close();
