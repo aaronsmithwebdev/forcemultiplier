@@ -20,6 +20,13 @@ const { chromium } = require("@playwright/test");
               createImageBlock({ src: svg, alt: 'Sample graphic', width: 300, align: 'center' }),
             ]],
           }),
+          createSectionBlock({
+            columns: '2',
+            children: [
+              [createParagraphBlock({ content: '<p>Left column</p>' })],
+              [createParagraphBlock({ content: '<p>Right column</p>' })],
+            ],
+          }),
         ];
         window.editor = await init({ container: '#editor', content });
         window.before = JSON.stringify(window.editor.getContent());
@@ -220,12 +227,84 @@ const { chromium } = require("@playwright/test");
     await page.mouse.up();
     assert.equal(await getImageWidth(), "full");
 
+    // Verify 2-column section preset divider drag resize (2 -> 2-1 -> Escape cancel -> 1-2).
+    const getTwoColLayout = () =>
+      page.evaluate(() => window.editor.getContent().blocks[1].columns);
+
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const sections = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      );
+      sections[1].click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const resizer = root.querySelector(".fm-column-resizer");
+      return resizer && getComputedStyle(resizer).opacity === "1";
+    });
+    assert.equal(await getTwoColLayout(), "2");
+
+    const getResizerCenter = () =>
+      page.evaluate(() => {
+        const root = document.querySelector("#editor").shadowRoot;
+        const rect = root
+          .querySelector(".fm-column-resizer")
+          .getBoundingClientRect();
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+      });
+
+    // Drag right to switch from 50/50 ("2") to 67/33 ("2-1").
+    const startHandle = await getResizerCenter();
+    await page.mouse.move(startHandle.x, startHandle.y);
+    await page.mouse.down();
+    await page.mouse.move(startHandle.x + 120, startHandle.y, { steps: 6 });
+    const badge21 = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return root.querySelector(".fm-column-resizer-badge")?.textContent;
+    });
+    assert.equal(badge21, "67% / 33%");
+    await page.mouse.up();
+    assert.equal(await getTwoColLayout(), "2-1");
+
+    // Drag left and press Escape to cancel without changing preset.
+    const after21Handle = await getResizerCenter();
+    await page.mouse.move(after21Handle.x, after21Handle.y);
+    await page.mouse.down();
+    await page.mouse.move(after21Handle.x - 220, after21Handle.y, { steps: 4 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await getTwoColLayout(), "2-1");
+
+    // Drag left and release to switch to 33/67 ("1-2").
+    await page.mouse.move(after21Handle.x, after21Handle.y);
+    await page.mouse.down();
+    await page.mouse.move(after21Handle.x - 220, after21Handle.y, { steps: 6 });
+    const badge12 = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      return root.querySelector(".fm-column-resizer-badge")?.textContent;
+    });
+    assert.equal(badge12, "33% / 67%");
+    await page.mouse.up();
+    assert.equal(await getTwoColLayout(), "1-2");
+
     await page.evaluate(() => window.restore());
     assert.equal(
       await page.evaluate(() =>
         document
           .querySelector("#editor")
           .shadowRoot.querySelector(".fm-section-tab-rail"),
+      ),
+      null,
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-column-resizer"),
       ),
       null,
     );
@@ -242,7 +321,7 @@ const { chromium } = require("@playwright/test");
       Math.abs(original.left + 96) < 1 && Math.abs(original.right - 96) < 1,
     );
     console.log(
-      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes, cancels on Escape, and snaps to full width; cleanup restores SDK styling.",
+      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes and snaps to full width; 2-column divider drags between 1-2, 2, and 2-1; cleanup restores SDK styling.",
     );
   } finally {
     await browser?.close();

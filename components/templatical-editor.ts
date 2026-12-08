@@ -1,6 +1,11 @@
 import type { TemplaticalEditor } from "@templatical/editor";
 import { lintTemplate, type LintIssue } from "@templatical/quality";
-import type { Block, ImageBlock, TemplateContent } from "@templatical/types";
+import type {
+  Block,
+  ImageBlock,
+  SectionBlock,
+  TemplateContent,
+} from "@templatical/types";
 
 export function issueMessagesByBlock(issues: LintIssue[]) {
   const messages = new Map<string, string[]>();
@@ -15,6 +20,9 @@ export function issueMessagesByBlock(issues: LintIssue[]) {
 
 const SECTION_TAB_RAIL_CLASS = "fm-section-tab-rail";
 const SECTION_TAB_CLASS = "fm-section-tab";
+const COLUMN_RESIZER_CLASS = "fm-column-resizer";
+const COLUMN_RESIZER_GRIP_CLASS = "fm-column-resizer-grip";
+const COLUMN_RESIZER_BADGE_CLASS = "fm-column-resizer-badge";
 const IMAGE_RESIZE_BOX_CLASS = "fm-image-resize-box";
 const IMAGE_RESIZE_HANDLE_CLASS = "fm-image-resize-handle";
 const IMAGE_RESIZE_BADGE_CLASS = "fm-image-resize-badge";
@@ -22,6 +30,90 @@ const MIN_IMAGE_WIDTH = 20;
 const FULL_WIDTH_SNAP_PX = 6;
 const SECTION_ICON_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></svg>';
+
+export type TwoColumnLayout = "1-2" | "2" | "2-1";
+
+const TWO_COLUMN_PRESETS: Record<
+  TwoColumnLayout,
+  { widths: readonly [string, string]; label: string }
+> = {
+  "1-2": { widths: ["33.33%", "66.67%"], label: "33% / 67%" },
+  "2": { widths: ["50%", "50%"], label: "50% / 50%" },
+  "2-1": { widths: ["66.67%", "33.33%"], label: "67% / 33%" },
+};
+
+export function isTwoColumnLayout(
+  columns: SectionBlock["columns"],
+): columns is TwoColumnLayout {
+  return columns === "1-2" || columns === "2" || columns === "2-1";
+}
+
+export function resolveTwoColumnPreset(leftRatio: number): TwoColumnLayout {
+  if (leftRatio < 5 / 12) return "1-2";
+  if (leftRatio > 7 / 12) return "2-1";
+  return "2";
+}
+
+export function findSectionBlock(
+  blocks: readonly Block[],
+  blockId: string,
+): SectionBlock | null {
+  for (const block of blocks) {
+    if (block.id === blockId) {
+      return block.type === "section" ? block : null;
+    }
+    if (block.type === "wrapper") {
+      const found = findSectionBlock(block.children, blockId);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function updateSectionColumnsInBlocks(
+  blocks: Block[],
+  blockId: string,
+  columns: TwoColumnLayout,
+): { blocks: Block[]; changed: boolean } {
+  let changed = false;
+  const nextBlocks = blocks.map((block) => {
+    if (
+      block.id === blockId &&
+      block.type === "section" &&
+      isTwoColumnLayout(block.columns)
+    ) {
+      if (block.columns === columns) return block;
+      changed = true;
+      return { ...block, columns };
+    }
+    if (block.type === "wrapper") {
+      const result = updateSectionColumnsInBlocks(
+        block.children,
+        blockId,
+        columns,
+      );
+      if (result.changed) {
+        changed = true;
+        return { ...block, children: result.blocks };
+      }
+    }
+    return block;
+  });
+  return { blocks: changed ? nextBlocks : blocks, changed };
+}
+
+export function withUpdatedSectionColumns(
+  content: TemplateContent,
+  blockId: string,
+  columns: TwoColumnLayout,
+): { content: TemplateContent; changed: boolean } {
+  const result = updateSectionColumnsInBlocks(content.blocks, blockId, columns);
+  if (!result.changed) return { content, changed: false };
+  return {
+    content: { ...content, blocks: result.blocks },
+    changed: true,
+  };
+}
 
 export type ResizeCorner = "nw" | "ne" | "sw" | "se";
 
@@ -209,6 +301,96 @@ img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }
 .tpl-preview-mode .${SECTION_TAB_RAIL_CLASS} {
   display: none !important;
 }
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS} {
+  position: absolute;
+  width: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  transform: translateX(-50%);
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 7;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}[data-empty="true"] {
+  display: none;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--tpl-primary, #256248) 35%, transparent);
+  transition: background-color 0.12s ease;
+}
+.tpl-block[data-block-type="section"]:hover > .${COLUMN_RESIZER_CLASS},
+.tpl-block[data-block-type="section"].tpl-block--selected > .${COLUMN_RESIZER_CLASS},
+.tpl-block[data-block-type="section"]:has(.tpl-block--selected) > .${COLUMN_RESIZER_CLASS},
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}:focus-visible,
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}[data-resizing="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}:hover::before,
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}[data-resizing="true"]::before {
+  background: var(--tpl-primary, #256248);
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}:focus-visible {
+  outline: none;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS} > .${COLUMN_RESIZER_GRIP_CLASS} {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 9999px;
+  border: 1.5px solid var(--tpl-primary, #256248);
+  background: var(--tpl-chrome-bg-elevated, #ffffff);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: background-color 0.12s ease, transform 0.12s ease;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}:hover > .${COLUMN_RESIZER_GRIP_CLASS},
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}[data-resizing="true"] > .${COLUMN_RESIZER_GRIP_CLASS} {
+  background: var(--tpl-primary, #256248);
+  transform: translate(-50%, -50%) scale(1.1);
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}:focus-visible > .${COLUMN_RESIZER_GRIP_CLASS} {
+  box-shadow: var(--tpl-ring, 0 0 0 3px rgba(37, 98, 72, 0.25));
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS} > .${COLUMN_RESIZER_BADGE_CLASS} {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.85);
+  color: #ffffff;
+  font-family: var(--tpl-font-family, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+.tpl-block[data-block-type="section"] > .${COLUMN_RESIZER_CLASS}[data-resizing="true"] > .${COLUMN_RESIZER_BADGE_CLASS} {
+  opacity: 1;
+}
+.tpl-preview-mode .${COLUMN_RESIZER_CLASS},
+.tpl-block[data-tpl-picked] .${COLUMN_RESIZER_CLASS} {
+  display: none !important;
+}
 .${IMAGE_RESIZE_BOX_CLASS} {
   position: absolute;
   display: none;
@@ -318,6 +500,100 @@ export function syncSectionTabs(root: ParentNode, doc = document) {
   }
 }
 
+function findSectionColumnRow(section: HTMLElement): {
+  row: HTMLElement;
+  cols: [HTMLElement, HTMLElement];
+} | null {
+  for (const candidate of section.querySelectorAll<HTMLElement>(
+    ".tpl\\:flex.tpl\\:gap-0",
+  )) {
+    if (candidate.closest(".tpl-block") !== section) continue;
+    const children = Array.from(candidate.children) as HTMLElement[];
+    if (children.length === 2) {
+      return { row: candidate, cols: [children[0], children[1]] };
+    }
+    return null;
+  }
+  return null;
+}
+
+function positionColumnResizer(
+  resizer: HTMLElement,
+  section: HTMLElement,
+  row: HTMLElement,
+  cols: readonly [HTMLElement, HTMLElement],
+) {
+  const stacked = row.classList.contains("tpl:flex-col");
+  const sectionRect = section.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  const col0Rect = cols[0].getBoundingClientRect();
+  const col1Rect = cols[1].getBoundingClientRect();
+  if (stacked || rowRect.width <= 0 || rowRect.height <= 0) {
+    if (resizer.getAttribute("data-empty") !== "true") {
+      resizer.setAttribute("data-empty", "true");
+    }
+    return;
+  }
+  if (resizer.getAttribute("data-empty") !== null) {
+    resizer.removeAttribute("data-empty");
+  }
+  const isRtl = col0Rect.left > col1Rect.left;
+  const seamX = isRtl ? col0Rect.left : col0Rect.right;
+  const left = `${Math.round((seamX - sectionRect.left) * 10) / 10}px`;
+  const top = `${Math.round((rowRect.top - sectionRect.top) * 10) / 10}px`;
+  const height = `${Math.round(rowRect.height * 10) / 10}px`;
+  if (resizer.style.left !== left) resizer.style.left = left;
+  if (resizer.style.top !== top) resizer.style.top = top;
+  if (resizer.style.height !== height) resizer.style.height = height;
+}
+
+export function syncSectionColumnResizers(
+  root: ParentNode,
+  blocks: readonly Block[],
+  doc = document,
+  onObservedTarget?: (element: HTMLElement) => void,
+) {
+  for (const section of root.querySelectorAll<HTMLElement>(
+    '.tpl-block[data-block-type="section"]',
+  )) {
+    const blockId = section.getAttribute("data-block-id") ?? "";
+    const sectionBlock = blockId ? findSectionBlock(blocks, blockId) : null;
+    const found =
+      sectionBlock && isTwoColumnLayout(sectionBlock.columns)
+        ? findSectionColumnRow(section)
+        : null;
+    let resizer = section.querySelector<HTMLButtonElement>(
+      `:scope > .${COLUMN_RESIZER_CLASS}`,
+    );
+    if (!found) {
+      resizer?.remove();
+      continue;
+    }
+    if (!resizer) {
+      resizer = doc.createElement("button");
+      resizer.type = "button";
+      resizer.className = COLUMN_RESIZER_CLASS;
+      resizer.title = "Drag to resize columns";
+      resizer.setAttribute("aria-label", "Drag to resize columns");
+      resizer.tabIndex = -1;
+      const grip = doc.createElement("span");
+      grip.className = COLUMN_RESIZER_GRIP_CLASS;
+      grip.setAttribute("aria-hidden", "true");
+      const badge = doc.createElement("span");
+      badge.className = COLUMN_RESIZER_BADGE_CLASS;
+      badge.setAttribute("aria-hidden", "true");
+      resizer.appendChild(grip);
+      resizer.appendChild(badge);
+      section.appendChild(resizer);
+    }
+    onObservedTarget?.(found.row);
+    onObservedTarget?.(found.cols[0]);
+    if (resizer.getAttribute("data-resizing") !== "true") {
+      positionColumnResizer(resizer, section, found.row, found.cols);
+    }
+  }
+}
+
 function positionImageResizeBox(
   box: HTMLElement,
   zone: HTMLElement,
@@ -411,8 +687,15 @@ export function customizeTemplaticalEditor(
   const resizeObserver =
     typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
-          if (!activeDragCleanup)
+          if (!activeDragCleanup) {
             syncImageResizeHandles(root, document, observeResizeTarget);
+            syncSectionColumnResizers(
+              root,
+              editor.getContent().blocks,
+              document,
+              observeResizeTarget,
+            );
+          }
         })
       : null;
 
@@ -423,11 +706,18 @@ export function customizeTemplaticalEditor(
   }
 
   function update() {
+    const content = editor.getContent();
     syncSectionTabs(root);
     if (!activeDragCleanup) {
+      syncSectionColumnResizers(
+        root,
+        content.blocks,
+        document,
+        observeResizeTarget,
+      );
       syncImageResizeHandles(root, document, observeResizeTarget);
     }
-    const messages = issueMessagesByBlock(lintTemplate(editor.getContent()));
+    const messages = issueMessagesByBlock(lintTemplate(content));
     for (const block of root.querySelectorAll<HTMLElement>(
       ".tpl-block[data-block-id]",
     )) {
@@ -450,8 +740,17 @@ export function customizeTemplaticalEditor(
 
   function onMouseOver(event: Event) {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest('.tpl-block[data-block-type="section"]'))
+    if (event.target.closest('.tpl-block[data-block-type="section"]')) {
       syncSectionTabs(root);
+      if (!activeDragCleanup) {
+        syncSectionColumnResizers(
+          root,
+          editor.getContent().blocks,
+          document,
+          observeResizeTarget,
+        );
+      }
+    }
     if (event.target.closest('.tpl-block[data-block-type="image"]'))
       syncImageResizeHandles(root, document, observeResizeTarget);
     if (event.target.closest('.tpl-block > span[role="img"][title]')) update();
@@ -468,9 +767,15 @@ export function customizeTemplaticalEditor(
 
   function onRootClick() {
     if (!activeDragCleanup) {
-      requestAnimationFrame(() =>
-        syncImageResizeHandles(root, document, observeResizeTarget),
-      );
+      requestAnimationFrame(() => {
+        syncImageResizeHandles(root, document, observeResizeTarget);
+        syncSectionColumnResizers(
+          root,
+          editor.getContent().blocks,
+          document,
+          observeResizeTarget,
+        );
+      });
     }
   }
 
@@ -490,9 +795,141 @@ export function customizeTemplaticalEditor(
     window.addEventListener("click", onClickCapture, true);
   }
 
+  function startColumnResize(event: PointerEvent, resizer: HTMLElement) {
+    const section = resizer.closest<HTMLElement>(
+      '.tpl-block[data-block-type="section"][data-block-id]',
+    );
+    const blockId = section?.dataset.blockId;
+    if (!section || !blockId) return;
+
+    const sectionBlock = findSectionBlock(editor.getContent().blocks, blockId);
+    if (!sectionBlock || !isTwoColumnLayout(sectionBlock.columns)) return;
+    const found = findSectionColumnRow(section);
+    if (!found || found.row.classList.contains("tpl:flex-col")) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    activeDragCleanup?.();
+
+    const { row, cols } = found;
+    const rowRect = row.getBoundingClientRect();
+    const col0Rect = cols[0].getBoundingClientRect();
+    const col1Rect = cols[1].getBoundingClientRect();
+    if (rowRect.width <= 0) return;
+    const isRtl = col0Rect.left > col1Rect.left;
+
+    const startColumns: TwoColumnLayout = sectionBlock.columns;
+    const startClientX = event.clientX;
+    const originalCol0Width = cols[0].style.width;
+    const originalCol1Width = cols[1].style.width;
+    const originalBodyCursor = document.body.style.cursor;
+    const originalBodyUserSelect = document.body.style.userSelect;
+    const badge = resizer.querySelector<HTMLElement>(
+      `.${COLUMN_RESIZER_BADGE_CLASS}`,
+    );
+
+    let hasMoved = false;
+    let latestColumns: TwoColumnLayout = startColumns;
+
+    resizer.setAttribute("data-resizing", "true");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    if (badge) badge.textContent = TWO_COLUMN_PRESETS[startColumns].label;
+
+    try {
+      resizer.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic PointerEvents in tests do not have an active pointer id.
+    }
+
+    const cleanup = (commit: boolean) => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+      activeDragCleanup = null;
+      resizer.removeAttribute("data-resizing");
+      document.body.style.cursor = originalBodyCursor;
+      document.body.style.userSelect = originalBodyUserSelect;
+      try {
+        if (resizer.hasPointerCapture(event.pointerId)) {
+          resizer.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore if capture was already released.
+      }
+      // Restore inline widths before handing off to Vue so its style cache stays in sync.
+      cols[0].style.width = originalCol0Width;
+      cols[1].style.width = originalCol1Width;
+
+      if (commit && hasMoved && latestColumns !== startColumns) {
+        const updated = withUpdatedSectionColumns(
+          editor.getContent(),
+          blockId,
+          latestColumns,
+        );
+        if (updated.changed) {
+          editor.setContent(updated.content);
+        }
+      }
+      if (hasMoved) {
+        swallowNextClick();
+      }
+      requestAnimationFrame(() => {
+        syncSectionColumnResizers(
+          root,
+          editor.getContent().blocks,
+          document,
+          observeResizeTarget,
+        );
+        syncImageResizeHandles(root, document, observeResizeTarget);
+      });
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (!hasMoved && Math.abs(moveEvent.clientX - startClientX) < 2) return;
+      hasMoved = true;
+
+      const ratio = isRtl
+        ? (rowRect.right - moveEvent.clientX) / rowRect.width
+        : (moveEvent.clientX - rowRect.left) / rowRect.width;
+      const nextColumns = resolveTwoColumnPreset(ratio);
+      latestColumns = nextColumns;
+
+      const preset = TWO_COLUMN_PRESETS[nextColumns];
+      cols[0].style.width = preset.widths[0];
+      cols[1].style.width = preset.widths[1];
+      positionColumnResizer(resizer, section, row, cols);
+      if (badge) badge.textContent = preset.label;
+    };
+
+    const onPointerUp = () => cleanup(true);
+    const onPointerCancel = () => cleanup(false);
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") {
+        keyEvent.preventDefault();
+        keyEvent.stopPropagation();
+        cleanup(false);
+      }
+    };
+
+    activeDragCleanup = () => cleanup(false);
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+  }
+
   function onPointerDown(event: Event) {
     if (!(event instanceof PointerEvent) || event.button !== 0) return;
     if (!(event.target instanceof Element)) return;
+    const columnResizer = event.target.closest<HTMLElement>(
+      `.${COLUMN_RESIZER_CLASS}`,
+    );
+    if (columnResizer) {
+      startColumnResize(event, columnResizer);
+      return;
+    }
     const handle = event.target.closest<HTMLElement>(
       `.${IMAGE_RESIZE_HANDLE_CLASS}`,
     );
@@ -660,12 +1097,13 @@ export function customizeTemplaticalEditor(
   }
 
   const observer = new MutationObserver((records) => {
-    const onlyResizeBox = records.every(
+    const onlyOverlay = records.every(
       (record) =>
         record.target instanceof Element &&
-        record.target.closest(`.${IMAGE_RESIZE_BOX_CLASS}`) !== null,
+        (record.target.closest(`.${IMAGE_RESIZE_BOX_CLASS}`) !== null ||
+          record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null),
     );
-    if (onlyResizeBox) return;
+    if (onlyOverlay) return;
     schedule();
   });
   observer.observe(root, {
@@ -689,6 +1127,8 @@ export function customizeTemplaticalEditor(
     style.remove();
     for (const rail of root.querySelectorAll(`.${SECTION_TAB_RAIL_CLASS}`))
       rail.remove();
+    for (const resizer of root.querySelectorAll(`.${COLUMN_RESIZER_CLASS}`))
+      resizer.remove();
     for (const box of root.querySelectorAll(`.${IMAGE_RESIZE_BOX_CLASS}`))
       box.remove();
     root.removeEventListener("mouseover", onMouseOver);
