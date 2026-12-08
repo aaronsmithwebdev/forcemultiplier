@@ -27,6 +27,14 @@ const { chromium } = require("@playwright/test");
               [createParagraphBlock({ content: '<p>Right column</p>' })],
             ],
           }),
+          createSectionBlock({
+            columns: '3',
+            children: [
+              [createParagraphBlock({ content: '<p>Col 1</p>' })],
+              [createParagraphBlock({ content: '<p>Col 2</p>' })],
+              [createParagraphBlock({ content: '<p>Col 3</p>' })],
+            ],
+          }),
         ];
         window.editor = await init({ container: '#editor', content });
         window.before = JSON.stringify(window.editor.getContent());
@@ -227,9 +235,12 @@ const { chromium } = require("@playwright/test");
     await page.mouse.up();
     assert.equal(await getImageWidth(), "full");
 
-    // Verify 2-column section preset divider drag resize (2 -> 2-1 -> Escape cancel -> 1-2).
-    const getTwoColLayout = () =>
-      page.evaluate(() => window.editor.getContent().blocks[1].columns);
+    // Verify Option 1 custom column width dragging on 2-column and 3-column sections.
+    const getSectionWidths = (sectionIndex) =>
+      page.evaluate(
+        (idx) => window.editor.getContent().blocks[idx].fmColumnWidths,
+        sectionIndex,
+      );
 
     await page.evaluate(() => {
       const root = document.querySelector("#editor").shadowRoot;
@@ -240,56 +251,162 @@ const { chromium } = require("@playwright/test");
     });
     await page.waitForFunction(() => {
       const root = document.querySelector("#editor").shadowRoot;
-      const resizer = root.querySelector(".fm-column-resizer");
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[1];
+      const resizer = section?.querySelector(
+        '.fm-column-resizer[data-divider-index="0"]',
+      );
       return resizer && getComputedStyle(resizer).opacity === "1";
     });
-    assert.equal(await getTwoColLayout(), "2");
 
-    const getResizerCenter = () =>
-      page.evaluate(() => {
-        const root = document.querySelector("#editor").shadowRoot;
-        const rect = root
-          .querySelector(".fm-column-resizer")
-          .getBoundingClientRect();
-        return {
-          x: rect.left + rect.width / 2,
-          y: rect.top + rect.height / 2,
-        };
-      });
+    const getResizerCenter = (sectionIndex, dividerIndex) =>
+      page.evaluate(
+        ({ sIdx, dIdx }) => {
+          const root = document.querySelector("#editor").shadowRoot;
+          const section = root.querySelectorAll(
+            '.tpl-block[data-block-type="section"]',
+          )[sIdx];
+          const rect = section
+            .querySelector(`.fm-column-resizer[data-divider-index="${dIdx}"]`)
+            .getBoundingClientRect();
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        },
+        { sIdx: sectionIndex, dIdx: dividerIndex },
+      );
 
-    // Drag right to switch from 50/50 ("2") to 67/33 ("2-1").
-    const startHandle = await getResizerCenter();
+    // Drag 2-column divider to an arbitrary non-preset split (~70% / 30%).
+    const startHandle = await getResizerCenter(1, 0);
     await page.mouse.move(startHandle.x, startHandle.y);
     await page.mouse.down();
     await page.mouse.move(startHandle.x + 120, startHandle.y, { steps: 6 });
-    const badge21 = await page.evaluate(() => {
+    const liveTwoColBadge = await page.evaluate(() => {
       const root = document.querySelector("#editor").shadowRoot;
-      return root.querySelector(".fm-column-resizer-badge")?.textContent;
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[1];
+      return section.querySelector(".fm-column-resizer-badge")?.textContent;
     });
-    assert.equal(badge21, "67% / 33%");
+    assert.match(liveTwoColBadge, /^\d+% \/ \d+%$/);
     await page.mouse.up();
-    assert.equal(await getTwoColLayout(), "2-1");
 
-    // Drag left and press Escape to cancel without changing preset.
-    const after21Handle = await getResizerCenter();
-    await page.mouse.move(after21Handle.x, after21Handle.y);
+    const widthsAfterDrag = await getSectionWidths(1);
+    assert.ok(
+      Array.isArray(widthsAfterDrag) &&
+        widthsAfterDrag.length === 2 &&
+        widthsAfterDrag[0] > 65 &&
+        widthsAfterDrag[0] < 80 &&
+        widthsAfterDrag[0] + widthsAfterDrag[1] === 100,
+      `custom 2-col widths: ${JSON.stringify(widthsAfterDrag)}`,
+    );
+    const canvasCol0Width = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[1];
+      const row = section.querySelector(".tpl\\:flex.tpl\\:gap-0");
+      return row.children[0].style.width;
+    });
+    assert.equal(canvasCol0Width, `${widthsAfterDrag[0]}%`);
+
+    // Dragging and pressing Escape cancels without changing widths.
+    const afterDragHandle = await getResizerCenter(1, 0);
+    await page.mouse.move(afterDragHandle.x, afterDragHandle.y);
     await page.mouse.down();
-    await page.mouse.move(after21Handle.x - 220, after21Handle.y, { steps: 4 });
+    await page.mouse.move(afterDragHandle.x - 160, afterDragHandle.y, {
+      steps: 4,
+    });
     await page.keyboard.press("Escape");
     await page.mouse.up();
-    assert.equal(await getTwoColLayout(), "2-1");
+    assert.deepEqual(await getSectionWidths(1), widthsAfterDrag);
 
-    // Drag left and release to switch to 33/67 ("1-2").
-    await page.mouse.move(after21Handle.x, after21Handle.y);
-    await page.mouse.down();
-    await page.mouse.move(after21Handle.x - 220, after21Handle.y, { steps: 6 });
-    const badge12 = await page.evaluate(() => {
+    // Selecting a preset in the sidebar Columns dropdown clears custom fmColumnWidths.
+    await page.evaluate(() => {
       const root = document.querySelector("#editor").shadowRoot;
-      return root.querySelector(".fm-column-resizer-badge")?.textContent;
+      const selects = Array.from(root.querySelectorAll("select"));
+      const columnsSelect = selects.find(
+        (select) =>
+          Array.from(select.options, (option) => option.value).join(",") ===
+          "1,2,3,1-2,2-1",
+      );
+      columnsSelect.value = "1-2";
+      columnsSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    assert.equal(badge12, "33% / 67%");
+    await page.waitForFunction(
+      () =>
+        window.editor.getContent().blocks[1].columns === "1-2" &&
+        window.editor.getContent().blocks[1].fmColumnWidths === undefined,
+    );
+
+    // 3-column section exposes 2 dividers; dragging divider 0 updates cols 0 & 1 while preserving col 2.
+    await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const sections = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      );
+      sections[2].click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[2];
+      return section?.querySelectorAll(".fm-column-resizer").length === 2;
+    });
+    const threeColHandle = await getResizerCenter(2, 0);
+    await page.mouse.move(threeColHandle.x, threeColHandle.y);
+    await page.mouse.down();
+    await page.mouse.move(threeColHandle.x - 60, threeColHandle.y, {
+      steps: 6,
+    });
     await page.mouse.up();
-    assert.equal(await getTwoColLayout(), "1-2");
+
+    const widthsThreeCol = await getSectionWidths(2);
+    assert.ok(
+      Array.isArray(widthsThreeCol) &&
+        widthsThreeCol.length === 3 &&
+        widthsThreeCol[0] < 30 &&
+        widthsThreeCol[2] === 33 &&
+        widthsThreeCol[0] + widthsThreeCol[1] + widthsThreeCol[2] === 100,
+      `custom 3-col widths: ${JSON.stringify(widthsThreeCol)}`,
+    );
+
+    // Switching to Mobile stacks columns to 100% and hides dividers; Desktop restores custom widths.
+    await page
+      .locator("button")
+      .filter({ hasText: /^Mobile$/ })
+      .click();
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[2];
+      const row = section.querySelector(".tpl\\:flex.tpl\\:gap-0");
+      return (
+        row.classList.contains("tpl:flex-col") &&
+        row.children[0].style.width === "100%"
+      );
+    });
+    await page
+      .locator("button")
+      .filter({ hasText: /^Desktop$/ })
+      .click();
+    await page.waitForFunction((expected) => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const section = root.querySelectorAll(
+        '.tpl-block[data-block-type="section"]',
+      )[2];
+      const row = section.querySelector(".tpl\\:flex.tpl\\:gap-0");
+      return (
+        root.querySelector('[data-testid="canvas-wrapper"]').getAnimations()
+          .length === 0 &&
+        !row.classList.contains("tpl:flex-col") &&
+        row.children[0].style.width === expected
+      );
+    }, `${widthsThreeCol[0]}%`);
 
     await page.evaluate(() => window.restore());
     assert.equal(
@@ -321,7 +438,7 @@ const { chromium } = require("@playwright/test");
       Math.abs(original.left + 96) < 1 && Math.abs(original.right - 96) < 1,
     );
     console.log(
-      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes and snaps to full width; 2-column divider drags between 1-2, 2, and 2-1; cleanup restores SDK styling.",
+      "Editor canvas passed: desktop/mobile edges match content; floating section tab selects parent section; image corner drag resizes and snaps to full width; custom 2- and 3-column dividers drag, cancel on Escape, reset from sidebar, and stack on mobile; cleanup restores SDK styling.",
     );
   } finally {
     await browser?.close();

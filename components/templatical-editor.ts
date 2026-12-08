@@ -1,11 +1,18 @@
 import type { TemplaticalEditor } from "@templatical/editor";
 import { lintTemplate, type LintIssue } from "@templatical/quality";
-import type {
-  Block,
-  ImageBlock,
-  SectionBlock,
-  TemplateContent,
-} from "@templatical/types";
+import type { Block, ImageBlock, TemplateContent } from "@templatical/types";
+import {
+  computeDraggedColumnWidths,
+  findSectionBlock,
+  formatColumnWidthPct,
+  formatColumnWidthsLabel,
+  getDefaultColumnWidths,
+  getEffectiveColumnWidths,
+  getSectionColumnCount,
+  getValidCustomColumnWidths,
+  normalizeWidthsForDrag,
+  withUpdatedSectionColumnWidths,
+} from "../lib/column-widths";
 
 export function issueMessagesByBlock(issues: LintIssue[]) {
   const messages = new Map<string, string[]>();
@@ -31,88 +38,17 @@ const FULL_WIDTH_SNAP_PX = 6;
 const SECTION_ICON_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></svg>';
 
-export type TwoColumnLayout = "1-2" | "2" | "2-1";
+const SECTION_COLUMNS_OPTION_VALUES = ["1", "2", "3", "1-2", "2-1"];
 
-const TWO_COLUMN_PRESETS: Record<
-  TwoColumnLayout,
-  { widths: readonly [string, string]; label: string }
-> = {
-  "1-2": { widths: ["33.33%", "66.67%"], label: "33% / 67%" },
-  "2": { widths: ["50%", "50%"], label: "50% / 50%" },
-  "2-1": { widths: ["66.67%", "33.33%"], label: "67% / 33%" },
-};
-
-export function isTwoColumnLayout(
-  columns: SectionBlock["columns"],
-): columns is TwoColumnLayout {
-  return columns === "1-2" || columns === "2" || columns === "2-1";
-}
-
-export function resolveTwoColumnPreset(leftRatio: number): TwoColumnLayout {
-  if (leftRatio < 5 / 12) return "1-2";
-  if (leftRatio > 7 / 12) return "2-1";
-  return "2";
-}
-
-export function findSectionBlock(
-  blocks: readonly Block[],
-  blockId: string,
-): SectionBlock | null {
-  for (const block of blocks) {
-    if (block.id === blockId) {
-      return block.type === "section" ? block : null;
-    }
-    if (block.type === "wrapper") {
-      const found = findSectionBlock(block.children, blockId);
-      if (found) return found;
-    }
-  }
-  return null;
-}
-
-function updateSectionColumnsInBlocks(
-  blocks: Block[],
-  blockId: string,
-  columns: TwoColumnLayout,
-): { blocks: Block[]; changed: boolean } {
-  let changed = false;
-  const nextBlocks = blocks.map((block) => {
-    if (
-      block.id === blockId &&
-      block.type === "section" &&
-      isTwoColumnLayout(block.columns)
-    ) {
-      if (block.columns === columns) return block;
-      changed = true;
-      return { ...block, columns };
-    }
-    if (block.type === "wrapper") {
-      const result = updateSectionColumnsInBlocks(
-        block.children,
-        blockId,
-        columns,
-      );
-      if (result.changed) {
-        changed = true;
-        return { ...block, children: result.blocks };
-      }
-    }
-    return block;
-  });
-  return { blocks: changed ? nextBlocks : blocks, changed };
-}
-
-export function withUpdatedSectionColumns(
-  content: TemplateContent,
-  blockId: string,
-  columns: TwoColumnLayout,
-): { content: TemplateContent; changed: boolean } {
-  const result = updateSectionColumnsInBlocks(content.blocks, blockId, columns);
-  if (!result.changed) return { content, changed: false };
-  return {
-    content: { ...content, blocks: result.blocks },
-    changed: true,
-  };
+function isSectionColumnsSelect(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLSelectElement)) return false;
+  const values = Array.from(target.options, (option) => option.value);
+  return (
+    values.length === SECTION_COLUMNS_OPTION_VALUES.length &&
+    SECTION_COLUMNS_OPTION_VALUES.every(
+      (value, index) => values[index] === value,
+    )
+  );
 }
 
 export type ResizeCorner = "nw" | "ne" | "sw" | "se";
@@ -502,15 +438,15 @@ export function syncSectionTabs(root: ParentNode, doc = document) {
 
 function findSectionColumnRow(section: HTMLElement): {
   row: HTMLElement;
-  cols: [HTMLElement, HTMLElement];
+  cols: HTMLElement[];
 } | null {
   for (const candidate of section.querySelectorAll<HTMLElement>(
     ".tpl\\:flex.tpl\\:gap-0",
   )) {
     if (candidate.closest(".tpl-block") !== section) continue;
     const children = Array.from(candidate.children) as HTMLElement[];
-    if (children.length === 2) {
-      return { row: candidate, cols: [children[0], children[1]] };
+    if (children.length >= 2) {
+      return { row: candidate, cols: children };
     }
     return null;
   }
@@ -521,13 +457,14 @@ function positionColumnResizer(
   resizer: HTMLElement,
   section: HTMLElement,
   row: HTMLElement,
-  cols: readonly [HTMLElement, HTMLElement],
+  leftCol: HTMLElement,
+  rightCol: HTMLElement,
 ) {
   const stacked = row.classList.contains("tpl:flex-col");
   const sectionRect = section.getBoundingClientRect();
   const rowRect = row.getBoundingClientRect();
-  const col0Rect = cols[0].getBoundingClientRect();
-  const col1Rect = cols[1].getBoundingClientRect();
+  const leftRect = leftCol.getBoundingClientRect();
+  const rightRect = rightCol.getBoundingClientRect();
   if (stacked || rowRect.width <= 0 || rowRect.height <= 0) {
     if (resizer.getAttribute("data-empty") !== "true") {
       resizer.setAttribute("data-empty", "true");
@@ -537,8 +474,8 @@ function positionColumnResizer(
   if (resizer.getAttribute("data-empty") !== null) {
     resizer.removeAttribute("data-empty");
   }
-  const isRtl = col0Rect.left > col1Rect.left;
-  const seamX = isRtl ? col0Rect.left : col0Rect.right;
+  const isRtl = leftRect.left > rightRect.left;
+  const seamX = isRtl ? leftRect.left : leftRect.right;
   const left = `${Math.round((seamX - sectionRect.left) * 10) / 10}px`;
   const top = `${Math.round((rowRect.top - sectionRect.top) * 10) / 10}px`;
   const height = `${Math.round(rowRect.height * 10) / 10}px`;
@@ -558,38 +495,92 @@ export function syncSectionColumnResizers(
   )) {
     const blockId = section.getAttribute("data-block-id") ?? "";
     const sectionBlock = blockId ? findSectionBlock(blocks, blockId) : null;
-    const found =
-      sectionBlock && isTwoColumnLayout(sectionBlock.columns)
-        ? findSectionColumnRow(section)
-        : null;
-    let resizer = section.querySelector<HTMLButtonElement>(
-      `:scope > .${COLUMN_RESIZER_CLASS}`,
+    const columnCount = sectionBlock
+      ? getSectionColumnCount(sectionBlock.columns)
+      : 0;
+    const found = columnCount >= 2 ? findSectionColumnRow(section) : null;
+    const validRow = found && found.cols.length === columnCount ? found : null;
+    const existingResizers = Array.from(
+      section.querySelectorAll<HTMLButtonElement>(
+        `:scope > .${COLUMN_RESIZER_CLASS}`,
+      ),
     );
-    if (!found) {
-      resizer?.remove();
+
+    if (!validRow || !sectionBlock) {
+      for (const resizer of existingResizers) resizer.remove();
       continue;
     }
-    if (!resizer) {
-      resizer = doc.createElement("button");
-      resizer.type = "button";
-      resizer.className = COLUMN_RESIZER_CLASS;
-      resizer.title = "Drag to resize columns";
-      resizer.setAttribute("aria-label", "Drag to resize columns");
-      resizer.tabIndex = -1;
-      const grip = doc.createElement("span");
-      grip.className = COLUMN_RESIZER_GRIP_CLASS;
-      grip.setAttribute("aria-hidden", "true");
-      const badge = doc.createElement("span");
-      badge.className = COLUMN_RESIZER_BADGE_CLASS;
-      badge.setAttribute("aria-hidden", "true");
-      resizer.appendChild(grip);
-      resizer.appendChild(badge);
-      section.appendChild(resizer);
+
+    const stacked = validRow.row.classList.contains("tpl:flex-col");
+    const customWidths = getValidCustomColumnWidths(sectionBlock);
+    const defaultWidths = getDefaultColumnWidths(sectionBlock.columns);
+    for (let index = 0; index < validRow.cols.length; index++) {
+      const col = validRow.cols[index];
+      if (customWidths && !stacked) {
+        const widthCss = formatColumnWidthPct(customWidths[index]);
+        if (col.style.width !== widthCss) col.style.width = widthCss;
+        if (col.getAttribute("data-fm-custom-width") !== "true") {
+          col.setAttribute("data-fm-custom-width", "true");
+        }
+      } else if (col.getAttribute("data-fm-custom-width") === "true") {
+        const restored = stacked
+          ? "100%"
+          : formatColumnWidthPct(defaultWidths[index] ?? 100);
+        if (col.style.width !== restored) col.style.width = restored;
+        col.removeAttribute("data-fm-custom-width");
+      }
+      onObservedTarget?.(col);
     }
-    onObservedTarget?.(found.row);
-    onObservedTarget?.(found.cols[0]);
-    if (resizer.getAttribute("data-resizing") !== "true") {
-      positionColumnResizer(resizer, section, found.row, found.cols);
+    onObservedTarget?.(validRow.row);
+
+    const dividerCount = columnCount - 1;
+    const byIndex = new Map<number, HTMLButtonElement>();
+    for (const resizer of existingResizers) {
+      const index = Number(resizer.getAttribute("data-divider-index"));
+      if (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < dividerCount &&
+        !byIndex.has(index)
+      ) {
+        byIndex.set(index, resizer);
+      } else {
+        resizer.remove();
+      }
+    }
+
+    for (let index = 0; index < dividerCount; index++) {
+      let resizer = byIndex.get(index);
+      if (!resizer) {
+        resizer = doc.createElement("button");
+        resizer.type = "button";
+        resizer.className = COLUMN_RESIZER_CLASS;
+        resizer.title = "Drag to resize columns";
+        resizer.setAttribute("data-divider-index", String(index));
+        resizer.setAttribute(
+          "aria-label",
+          `Drag to resize columns ${index + 1} and ${index + 2}`,
+        );
+        resizer.tabIndex = -1;
+        const grip = doc.createElement("span");
+        grip.className = COLUMN_RESIZER_GRIP_CLASS;
+        grip.setAttribute("aria-hidden", "true");
+        const badge = doc.createElement("span");
+        badge.className = COLUMN_RESIZER_BADGE_CLASS;
+        badge.setAttribute("aria-hidden", "true");
+        resizer.appendChild(grip);
+        resizer.appendChild(badge);
+        section.appendChild(resizer);
+      }
+      if (resizer.getAttribute("data-resizing") !== "true") {
+        positionColumnResizer(
+          resizer,
+          section,
+          validRow.row,
+          validRow.cols[index],
+          validRow.cols[index + 1],
+        );
+      }
     }
   }
 }
@@ -800,28 +791,49 @@ export function customizeTemplaticalEditor(
       '.tpl-block[data-block-type="section"][data-block-id]',
     );
     const blockId = section?.dataset.blockId;
-    if (!section || !blockId) return;
+    const dividerIndex = Number(resizer.dataset.dividerIndex);
+    if (!section || !blockId || !Number.isInteger(dividerIndex)) return;
 
     const sectionBlock = findSectionBlock(editor.getContent().blocks, blockId);
-    if (!sectionBlock || !isTwoColumnLayout(sectionBlock.columns)) return;
+    const columnCount = sectionBlock
+      ? getSectionColumnCount(sectionBlock.columns)
+      : 0;
+    if (
+      !sectionBlock ||
+      columnCount < 2 ||
+      dividerIndex < 0 ||
+      dividerIndex >= columnCount - 1
+    ) {
+      return;
+    }
     const found = findSectionColumnRow(section);
-    if (!found || found.row.classList.contains("tpl:flex-col")) return;
+    if (
+      !found ||
+      found.cols.length !== columnCount ||
+      found.row.classList.contains("tpl:flex-col")
+    ) {
+      return;
+    }
 
     event.preventDefault();
     event.stopPropagation();
     activeDragCleanup?.();
 
     const { row, cols } = found;
+    const leftCol = cols[dividerIndex];
+    const rightCol = cols[dividerIndex + 1];
     const rowRect = row.getBoundingClientRect();
-    const col0Rect = cols[0].getBoundingClientRect();
-    const col1Rect = cols[1].getBoundingClientRect();
+    const leftRect = leftCol.getBoundingClientRect();
+    const rightRect = rightCol.getBoundingClientRect();
     if (rowRect.width <= 0) return;
-    const isRtl = col0Rect.left > col1Rect.left;
+    const isRtl = leftRect.left > rightRect.left;
 
-    const startColumns: TwoColumnLayout = sectionBlock.columns;
+    const startWidths = normalizeWidthsForDrag(
+      getEffectiveColumnWidths(sectionBlock),
+    );
     const startClientX = event.clientX;
-    const originalCol0Width = cols[0].style.width;
-    const originalCol1Width = cols[1].style.width;
+    const originalLeftWidth = leftCol.style.width;
+    const originalRightWidth = rightCol.style.width;
     const originalBodyCursor = document.body.style.cursor;
     const originalBodyUserSelect = document.body.style.userSelect;
     const badge = resizer.querySelector<HTMLElement>(
@@ -829,18 +841,28 @@ export function customizeTemplaticalEditor(
     );
 
     let hasMoved = false;
-    let latestColumns: TwoColumnLayout = startColumns;
+    let latestWidths = startWidths;
 
     resizer.setAttribute("data-resizing", "true");
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
-    if (badge) badge.textContent = TWO_COLUMN_PRESETS[startColumns].label;
+    if (badge) badge.textContent = formatColumnWidthsLabel(startWidths);
 
     try {
       resizer.setPointerCapture(event.pointerId);
     } catch {
       // Synthetic PointerEvents in tests do not have an active pointer id.
     }
+
+    const syncAll = () => {
+      syncSectionColumnResizers(
+        root,
+        editor.getContent().blocks,
+        document,
+        observeResizeTarget,
+      );
+      syncImageResizeHandles(root, document, observeResizeTarget);
+    };
 
     const cleanup = (commit: boolean) => {
       window.removeEventListener("pointermove", onPointerMove);
@@ -858,49 +880,47 @@ export function customizeTemplaticalEditor(
       } catch {
         // Ignore if capture was already released.
       }
-      // Restore inline widths before handing off to Vue so its style cache stays in sync.
-      cols[0].style.width = originalCol0Width;
-      cols[1].style.width = originalCol1Width;
 
-      if (commit && hasMoved && latestColumns !== startColumns) {
-        const updated = withUpdatedSectionColumns(
+      if (commit && hasMoved) {
+        const updated = withUpdatedSectionColumnWidths(
           editor.getContent(),
           blockId,
-          latestColumns,
+          latestWidths,
         );
         if (updated.changed) {
           editor.setContent(updated.content);
         }
+      } else {
+        leftCol.style.width = originalLeftWidth;
+        rightCol.style.width = originalRightWidth;
       }
       if (hasMoved) {
         swallowNextClick();
       }
-      requestAnimationFrame(() => {
-        syncSectionColumnResizers(
-          root,
-          editor.getContent().blocks,
-          document,
-          observeResizeTarget,
-        );
-        syncImageResizeHandles(root, document, observeResizeTarget);
-      });
+      // Re-apply right after Vue's microtask flush (before paint) and after layout.
+      void Promise.resolve().then(syncAll);
+      requestAnimationFrame(syncAll);
     };
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       if (!hasMoved && Math.abs(moveEvent.clientX - startClientX) < 2) return;
       hasMoved = true;
 
-      const ratio = isRtl
-        ? (rowRect.right - moveEvent.clientX) / rowRect.width
-        : (moveEvent.clientX - rowRect.left) / rowRect.width;
-      const nextColumns = resolveTwoColumnPreset(ratio);
-      latestColumns = nextColumns;
+      const deltaPx = isRtl
+        ? startClientX - moveEvent.clientX
+        : moveEvent.clientX - startClientX;
+      const deltaPct = (deltaPx / rowRect.width) * 100;
+      const nextWidths = computeDraggedColumnWidths({
+        startWidths,
+        dividerIndex,
+        deltaPct,
+      });
+      latestWidths = nextWidths;
 
-      const preset = TWO_COLUMN_PRESETS[nextColumns];
-      cols[0].style.width = preset.widths[0];
-      cols[1].style.width = preset.widths[1];
-      positionColumnResizer(resizer, section, row, cols);
-      if (badge) badge.textContent = preset.label;
+      leftCol.style.width = formatColumnWidthPct(nextWidths[dividerIndex]);
+      rightCol.style.width = formatColumnWidthPct(nextWidths[dividerIndex + 1]);
+      positionColumnResizer(resizer, section, row, leftCol, rightCol);
+      if (badge) badge.textContent = formatColumnWidthsLabel(nextWidths);
     };
 
     const onPointerUp = () => cleanup(true);
@@ -918,6 +938,33 @@ export function customizeTemplaticalEditor(
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
     window.addEventListener("keydown", onKeyDown, true);
+  }
+
+  function onSidebarChange(event: Event) {
+    if (!isSectionColumnsSelect(event.target)) return;
+    const selectedSection = root.querySelector<HTMLElement>(
+      '.tpl-block[data-block-type="section"].tpl-block--selected[data-block-id]',
+    );
+    const blockId = selectedSection?.dataset.blockId;
+    if (!blockId) return;
+    // Wait for Templatical's own select change handler to update section.columns first.
+    void Promise.resolve().then(() => {
+      const updated = withUpdatedSectionColumnWidths(
+        editor.getContent(),
+        blockId,
+        undefined,
+      );
+      if (updated.changed) {
+        editor.setContent(updated.content);
+      }
+      syncSectionColumnResizers(
+        root,
+        editor.getContent().blocks,
+        document,
+        observeResizeTarget,
+      );
+      syncImageResizeHandles(root, document, observeResizeTarget);
+    });
   }
 
   function onPointerDown(event: Event) {
@@ -1104,6 +1151,15 @@ export function customizeTemplaticalEditor(
           record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null),
     );
     if (onlyOverlay) return;
+    // Re-apply custom section widths synchronously (before paint) whenever Vue re-renders a section.
+    if (!activeDragCleanup) {
+      syncSectionColumnResizers(
+        root,
+        editor.getContent().blocks,
+        document,
+        observeResizeTarget,
+      );
+    }
     schedule();
   });
   observer.observe(root, {
@@ -1116,6 +1172,7 @@ export function customizeTemplaticalEditor(
   root.addEventListener("mouseover", onMouseOver);
   root.addEventListener("pointerdown", onPointerDown);
   root.addEventListener("click", onRootClick);
+  root.addEventListener("change", onSidebarChange);
   root.addEventListener("load", onImageLoad, true);
   schedule();
 
@@ -1129,11 +1186,17 @@ export function customizeTemplaticalEditor(
       rail.remove();
     for (const resizer of root.querySelectorAll(`.${COLUMN_RESIZER_CLASS}`))
       resizer.remove();
+    for (const col of root.querySelectorAll<HTMLElement>(
+      '[data-fm-custom-width="true"]',
+    )) {
+      col.removeAttribute("data-fm-custom-width");
+    }
     for (const box of root.querySelectorAll(`.${IMAGE_RESIZE_BOX_CLASS}`))
       box.remove();
     root.removeEventListener("mouseover", onMouseOver);
     root.removeEventListener("pointerdown", onPointerDown);
     root.removeEventListener("click", onRootClick);
+    root.removeEventListener("change", onSidebarChange);
     root.removeEventListener("load", onImageLoad, true);
     clearTimeout(timer);
   };

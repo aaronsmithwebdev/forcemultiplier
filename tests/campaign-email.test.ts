@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createParagraphBlock, type TemplateContent } from "@templatical/types";
+import {
+  createParagraphBlock,
+  createSectionBlock,
+  uniformBorder,
+  type TemplateContent,
+} from "@templatical/types";
 import {
   renderCampaignHtml,
+  renderEmailHtml,
+  renderTemplateToMjml,
   resendTestPayload,
   sendResendTest,
 } from "../lib/campaign-email";
+import type { SectionBlockWithCustomWidths } from "../lib/column-widths";
 
 const settings = {
   subject: "Spring update",
@@ -160,4 +168,102 @@ test("no footer renders and test-sends only the email design", async () => {
   );
   assert.match(sentHtml, /Message body/);
   assert.doesNotMatch(sentHtml, /Required footer/);
+});
+
+test("custom fmColumnWidths renders exact MJML column widths and maintains parity with built-in renderSection", async () => {
+  const { renderToMjml } = await import("@templatical/renderer");
+
+  const richSection = createSectionBlock({
+    columns: "2",
+    stackOnMobile: false,
+    styles: {
+      padding: { top: 12, right: 16, bottom: 12, left: 16 },
+      backgroundColor: "#f8fafc",
+    },
+    border: uniformBorder({ width: 1, style: "solid", color: "#cbd5e1" }),
+    borderRadius: 8,
+    visibility: { desktop: true, mobile: false },
+    wrapper: {
+      backgroundColor: "#e2e8f0",
+      padding: { top: 10, right: 10, bottom: 10, left: 10 },
+      borderRadius: 4,
+    },
+    children: [
+      [
+        createParagraphBlock({
+          content: "<p>Left column</p>",
+          displayCondition: {
+            label: "Member",
+            before: "{% if member %}",
+            after: "{% endif %}",
+          },
+        }),
+      ],
+      [createParagraphBlock({ content: "<p>Right column</p>" })],
+    ],
+  });
+
+  // Parity guard: custom renderer on [50, 50] must match Templatical's built-in renderSection byte-for-byte.
+  const nativeContent: TemplateContent = {
+    settings: { ...content.settings, direction: "rtl" },
+    blocks: [richSection],
+  };
+  const customEqualSection: SectionBlockWithCustomWidths = {
+    ...richSection,
+    fmColumnWidths: [50, 50],
+  };
+  const nativeMjml = await renderToMjml(nativeContent, {
+    allowHtmlBlocks: true,
+  });
+  const customEqualMjml = await renderTemplateToMjml({
+    ...nativeContent,
+    blocks: [customEqualSection],
+  });
+  assert.equal(customEqualMjml, nativeMjml);
+
+  // Arbitrary 2- and 3-column percentages compile cleanly under strict MJML validation.
+  const customTwoCol: SectionBlockWithCustomWidths = {
+    ...createSectionBlock({
+      columns: "2",
+      children: [
+        [createParagraphBlock({ content: "<p>Narrow left</p>" })],
+        [createParagraphBlock({ content: "<p>Wide right</p>" })],
+      ],
+    }),
+    fmColumnWidths: [28, 72],
+  };
+  const customThreeCol: SectionBlockWithCustomWidths = {
+    ...createSectionBlock({
+      columns: "3",
+      children: [
+        [createParagraphBlock({ content: "<p>Col 1</p>" })],
+        [createParagraphBlock({ content: "<p>Col 2</p>" })],
+        [createParagraphBlock({ content: "<p>Col 3</p>" })],
+      ],
+    }),
+    fmColumnWidths: [25, 50, 25],
+  };
+  const staleThreeCol: SectionBlockWithCustomWidths = {
+    ...createSectionBlock({
+      columns: "3",
+      children: [[], [], []],
+    }),
+    fmColumnWidths: [30, 70],
+  };
+
+  const customContent: TemplateContent = {
+    ...content,
+    blocks: [customTwoCol, customThreeCol, staleThreeCol],
+  };
+  const mjml = await renderTemplateToMjml(customContent);
+  assert.match(mjml, /<mj-column width="28%">/);
+  assert.match(mjml, /<mj-column width="72%">/);
+  assert.match(mjml, /<mj-column width="25%">/);
+  assert.match(mjml, /<mj-column width="50%">/);
+  // Stale 2-element widths on a 3-column section fall back to native 33.33%.
+  assert.match(mjml, /<mj-column width="33\.33%">/);
+
+  const html = await renderEmailHtml(customContent);
+  assert.match(html, /Narrow left/);
+  assert.match(html, /Col 2/);
 });

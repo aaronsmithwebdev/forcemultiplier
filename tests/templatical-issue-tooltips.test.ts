@@ -5,16 +5,19 @@ import type { ImageBlock, TemplateContent } from "@templatical/types";
 import {
   computeCornerResizeWidth,
   findImageBlock,
-  findSectionBlock,
-  isTwoColumnLayout,
   issueMessagesByBlock,
-  resolveTwoColumnPreset,
   syncImageResizeHandles,
   syncSectionColumnResizers,
   syncSectionTabs,
   withUpdatedImageBlock,
-  withUpdatedSectionColumns,
 } from "../components/templatical-editor";
+import {
+  computeDraggedColumnWidths,
+  findSectionBlock,
+  getValidCustomColumnWidths,
+  withUpdatedSectionColumnWidths,
+  type SectionBlockWithCustomWidths,
+} from "../lib/column-widths";
 
 test("block tooltips include every error and warning for that block", () => {
   const issues = [
@@ -394,23 +397,93 @@ test("syncImageResizeHandles injects 4 corner handles idempotently and removes o
   assert.equal(box.removed, true);
 });
 
-test("resolveTwoColumnPreset snaps ratios across 1-2, 2, and 2-1 midpoints", () => {
-  assert.equal(resolveTwoColumnPreset(0.1), "1-2");
-  assert.equal(resolveTwoColumnPreset(0.41), "1-2");
-  assert.equal(resolveTwoColumnPreset(0.42), "2");
-  assert.equal(resolveTwoColumnPreset(0.5), "2");
-  assert.equal(resolveTwoColumnPreset(0.58), "2");
-  assert.equal(resolveTwoColumnPreset(0.59), "2-1");
-  assert.equal(resolveTwoColumnPreset(0.95), "2-1");
+test("computeDraggedColumnWidths resizes 2- and 3-column sections with clamping and soft snaps", () => {
+  // Arbitrary free-form split on 2 columns.
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [50, 50],
+      dividerIndex: 0,
+      deltaPct: -20,
+    }),
+    [30, 70],
+  );
 
-  assert.equal(isTwoColumnLayout("1-2"), true);
-  assert.equal(isTwoColumnLayout("2"), true);
-  assert.equal(isTwoColumnLayout("2-1"), true);
-  assert.equal(isTwoColumnLayout("1"), false);
-  assert.equal(isTwoColumnLayout("3"), false);
+  // Soft snap within 1.5% of 25%, 33%, 50%, 67%, 75%.
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [50, 50],
+      dividerIndex: 0,
+      deltaPct: -24.1,
+    }),
+    [25, 75],
+  );
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [30, 70],
+      dividerIndex: 0,
+      deltaPct: 20.8,
+    }),
+    [50, 50],
+  );
+
+  // Clamps to 15% minimum per column.
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [50, 50],
+      dividerIndex: 0,
+      deltaPct: -45,
+    }),
+    [15, 85],
+  );
+
+  // 3-column drag of divider 0 adjusts only columns 0 & 1 and preserves column 2.
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [33.33, 33.33, 33.34],
+      dividerIndex: 0,
+      deltaPct: -8,
+    }),
+    [25, 42, 33],
+  );
+
+  // 3-column drag of divider 1 adjusts only columns 1 & 2 and preserves column 0.
+  assert.deepEqual(
+    computeDraggedColumnWidths({
+      startWidths: [25, 42, 33],
+      dividerIndex: 1,
+      deltaPct: 8,
+    }),
+    [25, 50, 25],
+  );
 });
 
-test("findSectionBlock and withUpdatedSectionColumns update 2-column presets without mutating children", () => {
+test("getValidCustomColumnWidths and withUpdatedSectionColumnWidths validate, update, and reset cleanly", () => {
+  const twoCol: SectionBlockWithCustomWidths = {
+    id: "sec-two",
+    type: "section",
+    columns: "2",
+    styles: { padding: { top: 0, right: 0, bottom: 0, left: 0 } },
+    children: [[], []],
+  };
+  const threeCol: SectionBlockWithCustomWidths = {
+    id: "sec-three",
+    type: "section",
+    columns: "3",
+    fmColumnWidths: [30, 70], // Stale 2-column widths after switching to 3 columns.
+    styles: { padding: { top: 0, right: 0, bottom: 0, left: 0 } },
+    children: [[], [], []],
+  };
+
+  assert.equal(getValidCustomColumnWidths(threeCol), null);
+  assert.deepEqual(
+    getValidCustomColumnWidths({ ...twoCol, fmColumnWidths: [28, 72] }),
+    [28, 72],
+  );
+  assert.equal(
+    getValidCustomColumnWidths({ ...twoCol, fmColumnWidths: [20, 20] }),
+    null,
+  );
+
   const content: TemplateContent = {
     settings: {
       width: 600,
@@ -420,53 +493,47 @@ test("findSectionBlock and withUpdatedSectionColumns update 2-column presets wit
       fontFamily: "Arial",
       locale: "en",
     },
-    blocks: [
-      {
-        id: "sec-two",
-        type: "section",
-        columns: "2",
-        styles: { padding: { top: 0, right: 0, bottom: 0, left: 0 } },
-        children: [[], []],
-      },
-      {
-        id: "sec-three",
-        type: "section",
-        columns: "3",
-        styles: { padding: { top: 0, right: 0, bottom: 0, left: 0 } },
-        children: [[], [], []],
-      },
-    ],
+    blocks: [twoCol, threeCol],
   };
 
-  assert.equal(findSectionBlock(content.blocks, "sec-two")?.columns, "2");
-  assert.equal(findSectionBlock(content.blocks, "missing"), null);
-
-  const unchanged = withUpdatedSectionColumns(content, "sec-two", "2");
-  assert.equal(unchanged.changed, false);
-  assert.equal(unchanged.content, content);
-
-  // Non-2-column sections are left untouched.
-  const ignoredThreeCol = withUpdatedSectionColumns(
-    content,
-    "sec-three",
-    "1-2",
+  const resized = withUpdatedSectionColumnWidths(content, "sec-two", [28, 72]);
+  assert.equal(resized.changed, true);
+  assert.deepEqual(
+    findSectionBlock(resized.content.blocks, "sec-two")?.fmColumnWidths,
+    [28, 72],
   );
-  assert.equal(ignoredThreeCol.changed, false);
-
-  const updated = withUpdatedSectionColumns(content, "sec-two", "2-1");
-  assert.equal(updated.changed, true);
+  // Original content untouched.
   assert.equal(
-    findSectionBlock(updated.content.blocks, "sec-two")?.columns,
-    "2-1",
+    findSectionBlock(content.blocks, "sec-two")?.fmColumnWidths,
+    undefined,
   );
+
+  // Dragging back to native 50/50 clears fmColumnWidths instead of leaving redundant data.
+  const backToEqual = withUpdatedSectionColumnWidths(
+    resized.content,
+    "sec-two",
+    [50, 50],
+  );
+  assert.equal(backToEqual.changed, true);
   assert.equal(
-    findSectionBlock(updated.content.blocks, "sec-two")?.children,
-    findSectionBlock(content.blocks, "sec-two")?.children,
+    findSectionBlock(backToEqual.content.blocks, "sec-two")?.fmColumnWidths,
+    undefined,
   );
-  assert.equal(findSectionBlock(content.blocks, "sec-two")?.columns, "2");
+
+  // Explicit undefined clears custom widths (e.g. sidebar Columns dropdown change).
+  const cleared = withUpdatedSectionColumnWidths(
+    resized.content,
+    "sec-two",
+    undefined,
+  );
+  assert.equal(cleared.changed, true);
+  assert.equal(
+    findSectionBlock(cleared.content.blocks, "sec-two")?.fmColumnWidths,
+    undefined,
+  );
 });
 
-test("syncSectionColumnResizers injects one divider on 2-column sections, hides when stacked, and removes for 1/3 columns", () => {
+test("syncSectionColumnResizers applies custom widths, injects N-1 dividers, stacks on mobile, and cleans up", () => {
   type FakeEl = {
     tagName: string;
     className: string;
@@ -500,7 +567,6 @@ test("syncSectionColumnResizers injects one divider on 2-column sections, hides 
       height: number;
       right: number;
     };
-    querySelector(selector: string): FakeEl | null;
     querySelectorAll(selector: string): FakeEl[];
   };
 
@@ -545,17 +611,12 @@ test("syncSectionColumnResizers injects one divider on 2-column sections, hides 
       getBoundingClientRect() {
         return this.rect;
       },
-      querySelector(selector) {
+      querySelectorAll(selector) {
         if (selector === ":scope > .fm-column-resizer") {
-          return (
-            this.children.find(
-              (c) => !c.removed && c.className === "fm-column-resizer",
-            ) ?? null
+          return this.children.filter(
+            (c) => !c.removed && c.className === "fm-column-resizer",
           );
         }
-        return null;
-      },
-      querySelectorAll(selector) {
         if (selector === ".tpl\\:flex.tpl\\:gap-0") {
           return this.children.filter((c) => c.className.includes("tpl:flex"));
         }
@@ -571,14 +632,16 @@ test("syncSectionColumnResizers injects one divider on 2-column sections, hides 
     width: 600,
     height: 200,
   });
-  section.setAttribute("data-block-id", "sec-2");
-  const row = makeEl("div", { left: 120, top: 30, width: 560, height: 180 });
+  section.setAttribute("data-block-id", "sec-3");
+  const row = makeEl("div", { left: 120, top: 30, width: 600, height: 180 });
   row.className = "tpl:flex tpl:gap-0";
   row.parentSection = section;
-  const col0 = makeEl("div", { left: 120, top: 30, width: 280, height: 180 });
-  const col1 = makeEl("div", { left: 400, top: 30, width: 280, height: 180 });
+  const col0 = makeEl("div", { left: 120, top: 30, width: 150, height: 180 });
+  const col1 = makeEl("div", { left: 270, top: 30, width: 300, height: 180 });
+  const col2 = makeEl("div", { left: 570, top: 30, width: 150, height: 180 });
   row.appendChild(col0);
   row.appendChild(col1);
+  row.appendChild(col2);
   section.appendChild(row);
 
   const fakeRoot = {
@@ -591,37 +654,49 @@ test("syncSectionColumnResizers injects one divider on 2-column sections, hides 
     createElement: (tag: string) => makeEl(tag),
   } as unknown as Document;
 
-  const twoColBlocks = [
+  const threeColBlocks: SectionBlockWithCustomWidths[] = [
     {
-      id: "sec-2",
-      type: "section" as const,
-      columns: "2" as const,
+      id: "sec-3",
+      type: "section",
+      columns: "3",
+      fmColumnWidths: [25, 50, 25],
       styles: { padding: { top: 0, right: 0, bottom: 0, left: 0 } },
-      children: [[], []],
+      children: [[], [], []],
     },
   ];
 
-  syncSectionColumnResizers(fakeRoot, twoColBlocks, fakeDoc);
-  syncSectionColumnResizers(fakeRoot, twoColBlocks, fakeDoc);
+  syncSectionColumnResizers(fakeRoot, threeColBlocks, fakeDoc);
+  syncSectionColumnResizers(fakeRoot, threeColBlocks, fakeDoc);
 
-  const resizer = section.querySelector(":scope > .fm-column-resizer");
-  assert.ok(resizer);
-  assert.equal(resizer.style.left, "300px");
-  assert.equal(resizer.style.top, "10px");
-  assert.equal(resizer.style.height, "180px");
-  assert.equal(resizer.getAttribute("data-empty"), null);
+  assert.equal(col0.style.width, "25%");
+  assert.equal(col1.style.width, "50%");
+  assert.equal(col2.style.width, "25%");
 
-  // Stacked mobile layout hides the divider.
+  const resizers = section.querySelectorAll(":scope > .fm-column-resizer");
+  assert.equal(resizers.length, 2);
+  assert.deepEqual(
+    resizers.map((r) => r.getAttribute("data-divider-index")),
+    ["0", "1"],
+  );
+  assert.equal(resizers[0].style.left, "170px");
+  assert.equal(resizers[1].style.left, "470px");
+
+  // Stacked mobile layout restores 100% column widths and hides dividers.
   row.stacked = true;
-  syncSectionColumnResizers(fakeRoot, twoColBlocks, fakeDoc);
-  assert.equal(resizer.getAttribute("data-empty"), "true");
+  syncSectionColumnResizers(fakeRoot, threeColBlocks, fakeDoc);
+  assert.equal(col0.style.width, "100%");
+  assert.equal(col1.style.width, "100%");
+  assert.equal(col2.style.width, "100%");
+  assert.equal(resizers[0].getAttribute("data-empty"), "true");
+  assert.equal(resizers[1].getAttribute("data-empty"), "true");
 
-  // Switching to a 3-column layout removes the divider.
+  // Switching to 1 column removes all dividers.
   row.stacked = false;
   syncSectionColumnResizers(
     fakeRoot,
-    [{ ...twoColBlocks[0], columns: "3" as const, children: [[], [], []] }],
+    [{ ...threeColBlocks[0], columns: "1", children: [[]] }],
     fakeDoc,
   );
-  assert.equal(resizer.removed, true);
+  assert.equal(resizers[0].removed, true);
+  assert.equal(resizers[1].removed, true);
 });
