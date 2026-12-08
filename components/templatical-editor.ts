@@ -37,6 +37,20 @@ const IMAGE_RESIZE_BADGE_CLASS = "fm-image-resize-badge";
 const HISTORY_CONTROLS_CLASS = "fm-history-controls";
 const HISTORY_BUTTON_CLASS = "fm-history-btn";
 const SAVED_INDICATOR_CLASS = "fm-saved-indicator";
+const NON_EDITABLE_ATOM_SELECTOR =
+  '[data-merge-tag], [data-logic-merge-tag], .tpl-merge-tag-node, [contenteditable="false"]';
+const BLOCK_CONTAINER_TAGS = new Set([
+  "P",
+  "LI",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "BLOCKQUOTE",
+  "DIV",
+]);
 const MIN_IMAGE_WIDTH = 20;
 const FULL_WIDTH_SNAP_PX = 6;
 const SECTION_ICON_SVG =
@@ -182,7 +196,27 @@ export function withUpdatedImageBlock(
 
 const CUSTOM_EDITOR_CSS = `
 .tpl-canvas-stage { width: fit-content !important; }
-.tpl-text-content span[data-merge-tag] { cursor: pointer; }
+.tpl-block[data-block-type="paragraph"].tpl-block--selected:not([data-tpl-picked]) > .tpl-block-content,
+.tpl-block[data-block-type="title"].tpl-block--selected:not([data-tpl-picked]) > .tpl-block-content,
+.tpl-block[data-block-type="paragraph"]:not([data-tpl-picked]):has(.tpl-text-editor-wrapper) > .tpl-block-content,
+.tpl-block[data-block-type="title"]:not([data-tpl-picked]):has(.tpl-text-editor-wrapper) > .tpl-block-content,
+.tpl-block[data-block-type="paragraph"].tpl-block--selected:not([data-tpl-picked]) > .tpl-block-content a,
+.tpl-block[data-block-type="title"].tpl-block--selected:not([data-tpl-picked]) > .tpl-block-content a,
+.tpl-text-editable,
+.tpl-text-editable a {
+  cursor: text;
+}
+.tpl-text-content span[data-merge-tag],
+.tpl-text-editable .tpl-merge-tag-node,
+.tpl-text-editable .tpl-merge-tag-node [role="button"],
+.tpl-text-editable .tpl-merge-tag-delete,
+.tpl-text-editable button {
+  cursor: pointer;
+}
+.tpl-preview-mode .tpl-block[data-block-type] > .tpl-block-content,
+.tpl-preview-mode .tpl-block[data-block-type] > .tpl-block-content a {
+  cursor: default;
+}
 img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }
 .tpl-block[data-block-type="section"] > .${SECTION_TAB_RAIL_CLASS} {
   position: absolute;
@@ -807,6 +841,432 @@ export function syncImageResizeHandles(
   }
 }
 
+export type CaretDomPosition = {
+  node: Node;
+  offset: number;
+};
+
+export type CaretTextAnchor = {
+  blockIndex: number;
+  offsetInBlock: number;
+  flatOffset: number;
+};
+
+export type EditableTextBlockGroup = {
+  element: HTMLElement;
+  textNodes: Text[];
+};
+
+const TEXT_NODE_TYPE = 3;
+const ELEMENT_NODE_TYPE = 1;
+
+function isNonEditableAtomElement(element: Element): boolean {
+  if (typeof element.matches === "function") {
+    return element.matches(NON_EDITABLE_ATOM_SELECTOR);
+  }
+  return false;
+}
+
+function isInsideNonEditableAtom(node: Node, container: Node): boolean {
+  let current: Node | null =
+    node.nodeType === ELEMENT_NODE_TYPE ? node : node.parentNode;
+  while (current && current !== container) {
+    if (
+      current.nodeType === ELEMENT_NODE_TYPE &&
+      isNonEditableAtomElement(current as Element)
+    ) {
+      return true;
+    }
+    current = current.parentNode;
+  }
+  return false;
+}
+
+function hasDescendantBlockContainer(element: Element): boolean {
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType !== ELEMENT_NODE_TYPE) continue;
+    const childEl = child as Element;
+    if (isNonEditableAtomElement(childEl)) continue;
+    if (BLOCK_CONTAINER_TAGS.has(childEl.tagName.toUpperCase())) return true;
+    if (hasDescendantBlockContainer(childEl)) return true;
+  }
+  return false;
+}
+
+function collectEditableTextNodes(root: Node, out: Text[]) {
+  for (const child of Array.from(root.childNodes)) {
+    if (child.nodeType === TEXT_NODE_TYPE) {
+      out.push(child as Text);
+    } else if (child.nodeType === ELEMENT_NODE_TYPE) {
+      if (isNonEditableAtomElement(child as Element)) continue;
+      collectEditableTextNodes(child, out);
+    }
+  }
+}
+
+export function collectEditableTextBlocks(
+  container: HTMLElement,
+): EditableTextBlockGroup[] {
+  const groups: EditableTextBlockGroup[] = [];
+  const visit = (element: HTMLElement) => {
+    if (element !== container && isNonEditableAtomElement(element)) return;
+    const isBlock =
+      element === container ||
+      BLOCK_CONTAINER_TAGS.has(element.tagName.toUpperCase());
+    if (isBlock && !hasDescendantBlockContainer(element)) {
+      const textNodes: Text[] = [];
+      collectEditableTextNodes(element, textNodes);
+      groups.push({ element, textNodes });
+      return;
+    }
+    for (const child of Array.from(element.childNodes)) {
+      if (child.nodeType !== ELEMENT_NODE_TYPE) continue;
+      visit(child as HTMLElement);
+    }
+  };
+  visit(container);
+  if (groups.length === 0) {
+    const textNodes: Text[] = [];
+    collectEditableTextNodes(container, textNodes);
+    groups.push({ element: container, textNodes });
+  }
+  return groups;
+}
+
+export function computeCaretTextAnchor(
+  container: HTMLElement,
+  position: CaretDomPosition,
+): CaretTextAnchor {
+  const groups = collectEditableTextBlocks(container);
+  let flatOffset = 0;
+
+  for (let blockIndex = 0; blockIndex < groups.length; blockIndex++) {
+    const group = groups[blockIndex];
+    let offsetInBlock = 0;
+    if (position.node === group.element) {
+      // Element-level caret (e.g., empty paragraph or child boundary): map child offset to text length before it.
+      const limit = Math.max(
+        0,
+        Math.min(position.offset, group.element.childNodes.length),
+      );
+      const beforeNodes: Text[] = [];
+      for (let i = 0; i < limit; i++) {
+        const child = group.element.childNodes[i];
+        if (child.nodeType === TEXT_NODE_TYPE) {
+          beforeNodes.push(child as Text);
+        } else if (
+          child.nodeType === ELEMENT_NODE_TYPE &&
+          !isNonEditableAtomElement(child as Element)
+        ) {
+          collectEditableTextNodes(child, beforeNodes);
+        }
+      }
+      for (const textNode of beforeNodes) {
+        offsetInBlock += textNode.data.length;
+      }
+      return {
+        blockIndex,
+        offsetInBlock,
+        flatOffset: flatOffset + offsetInBlock,
+      };
+    }
+    for (const textNode of group.textNodes) {
+      if (textNode === position.node) {
+        const clamped = Math.max(
+          0,
+          Math.min(position.offset, textNode.data.length),
+        );
+        return {
+          blockIndex,
+          offsetInBlock: offsetInBlock + clamped,
+          flatOffset: flatOffset + offsetInBlock + clamped,
+        };
+      }
+      offsetInBlock += textNode.data.length;
+    }
+    if (
+      position.node.nodeType === ELEMENT_NODE_TYPE &&
+      typeof group.element.contains === "function" &&
+      group.element.contains(position.node)
+    ) {
+      return {
+        blockIndex,
+        offsetInBlock,
+        flatOffset: flatOffset + offsetInBlock,
+      };
+    }
+    flatOffset += offsetInBlock;
+  }
+
+  return {
+    blockIndex: Math.max(0, groups.length - 1),
+    offsetInBlock: 0,
+    flatOffset,
+  };
+}
+
+export function resolveCaretTextAnchor(
+  container: HTMLElement,
+  anchor: CaretTextAnchor,
+): CaretDomPosition {
+  const groups = collectEditableTextBlocks(container);
+  const locateInTextNodes = (
+    textNodes: Text[],
+    targetOffset: number,
+    fallbackElement: HTMLElement,
+  ): CaretDomPosition => {
+    if (textNodes.length === 0) {
+      return { node: fallbackElement, offset: 0 };
+    }
+    let remaining = Math.max(0, targetOffset);
+    for (const textNode of textNodes) {
+      const length = textNode.data.length;
+      if (remaining <= length) {
+        return { node: textNode, offset: remaining };
+      }
+      remaining -= length;
+    }
+    const last = textNodes[textNodes.length - 1];
+    return { node: last, offset: last.data.length };
+  };
+
+  if (anchor.blockIndex >= 0 && anchor.blockIndex < groups.length) {
+    const group = groups[anchor.blockIndex];
+    return locateInTextNodes(
+      group.textNodes,
+      anchor.offsetInBlock,
+      group.element,
+    );
+  }
+
+  const allTextNodes = groups.flatMap((group) => group.textNodes);
+  return locateInTextNodes(
+    allTextNodes,
+    anchor.flatOffset,
+    groups[groups.length - 1]?.element ?? container,
+  );
+}
+
+type DocumentWithCaretApis = Document & {
+  caretPositionFromPoint?: (
+    x: number,
+    y: number,
+    options?: { shadowRoots?: ShadowRoot[] },
+  ) => { offsetNode: Node | null; offset: number } | null;
+  caretRangeFromPoint?: (x: number, y: number) => Range | null;
+};
+
+type ShadowRootWithSelection = ShadowRoot & {
+  getSelection?: () => Selection | null;
+};
+
+function findCharOffsetOnLine(
+  textNode: Text,
+  clientX: number,
+  lineRect: DOMRect,
+  doc: Document,
+  isRtl: boolean,
+): number {
+  const length = textNode.data.length;
+  if (length === 0) return 0;
+  const range = doc.createRange();
+  let bestOffset = 0;
+  let bestDistance = Infinity;
+  let sawLine = false;
+
+  for (let i = 0; i < length; i++) {
+    range.setStart(textNode, i);
+    range.setEnd(textNode, i + 1);
+    const rects = range.getClientRects();
+    const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    const onLine =
+      rect.bottom > lineRect.top + 1 && rect.top < lineRect.bottom - 1;
+    if (!onLine) {
+      if (sawLine) break;
+      continue;
+    }
+    sawLine = true;
+    const beforeDist = Math.abs(clientX - (isRtl ? rect.right : rect.left));
+    if (beforeDist < bestDistance) {
+      bestDistance = beforeDist;
+      bestOffset = i;
+    }
+    const afterDist = Math.abs(clientX - (isRtl ? rect.left : rect.right));
+    if (afterDist < bestDistance) {
+      bestDistance = afterDist;
+      bestOffset = i + 1;
+    }
+  }
+  return bestOffset;
+}
+
+function resolveCaretPointInElement(
+  container: HTMLElement,
+  clientX: number,
+  clientY: number,
+  root: ParentNode,
+): CaretDomPosition {
+  const doc = container.ownerDocument as DocumentWithCaretApis;
+  const groups = collectEditableTextBlocks(container);
+  const range = doc.createRange();
+
+  let bestNode: Text | null = null;
+  let bestRect: DOMRect | null = null;
+  let bestRectIndex = 0;
+  let bestRectCount = 0;
+  let bestDy = Infinity;
+  let bestDx = Infinity;
+
+  for (const group of groups) {
+    for (const textNode of group.textNodes) {
+      if (textNode.data.length === 0) continue;
+      range.selectNodeContents(textNode);
+      const rects = Array.from(range.getClientRects()).filter(
+        (rect) => rect.width > 0 || rect.height > 0,
+      );
+      for (let i = 0; i < rects.length; i++) {
+        const rect = rects[i];
+        const dy =
+          clientY < rect.top
+            ? rect.top - clientY
+            : clientY > rect.bottom
+              ? clientY - rect.bottom
+              : 0;
+        const dx =
+          clientX < rect.left
+            ? rect.left - clientX
+            : clientX > rect.right
+              ? clientX - rect.right
+              : 0;
+        if (dy < bestDy || (dy === bestDy && dx < bestDx)) {
+          bestDy = dy;
+          bestDx = dx;
+          bestNode = textNode;
+          bestRect = rect;
+          bestRectIndex = i;
+          bestRectCount = rects.length;
+        }
+      }
+    }
+  }
+
+  if (!bestNode || !bestRect) {
+    return { node: groups[0]?.element ?? container, offset: 0 };
+  }
+
+  const isRtl =
+    getComputedStyle(bestNode.parentElement ?? container).direction === "rtl";
+
+  if (!isRtl) {
+    if (clientX <= bestRect.left && bestRectIndex === 0) {
+      return { node: bestNode, offset: 0 };
+    }
+    if (clientX >= bestRect.right && bestRectIndex === bestRectCount - 1) {
+      return { node: bestNode, offset: bestNode.data.length };
+    }
+  }
+
+  const clampedY =
+    bestRect.height > 2
+      ? Math.min(Math.max(clientY, bestRect.top + 1), bestRect.bottom - 1)
+      : (bestRect.top + bestRect.bottom) / 2;
+  const clampedX =
+    clientX <= bestRect.left
+      ? bestRect.left + Math.min(0.25, bestRect.width / 4)
+      : clientX >= bestRect.right
+        ? bestRect.right - Math.min(0.25, bestRect.width / 4)
+        : clientX;
+
+  let nativePos: CaretDomPosition | null = null;
+  if (typeof doc.caretPositionFromPoint === "function") {
+    const pos = doc.caretPositionFromPoint(
+      clampedX,
+      clampedY,
+      root instanceof ShadowRoot ? { shadowRoots: [root] } : undefined,
+    );
+    if (pos?.offsetNode) {
+      nativePos = { node: pos.offsetNode, offset: pos.offset };
+    }
+  } else if (
+    !(root instanceof ShadowRoot) &&
+    typeof doc.caretRangeFromPoint === "function"
+  ) {
+    const caretRange = doc.caretRangeFromPoint(clampedX, clampedY);
+    if (caretRange) {
+      nativePos = {
+        node: caretRange.startContainer,
+        offset: caretRange.startOffset,
+      };
+    }
+  }
+
+  if (
+    nativePos &&
+    nativePos.node.nodeType === TEXT_NODE_TYPE &&
+    container.contains(nativePos.node) &&
+    !isInsideNonEditableAtom(nativePos.node, container)
+  ) {
+    return nativePos;
+  }
+
+  return {
+    node: bestNode,
+    offset: findCharOffsetOnLine(bestNode, clientX, bestRect, doc, isRtl),
+  };
+}
+
+function placeCaretInProseMirror(
+  proseMirror: HTMLElement,
+  position: CaretDomPosition,
+  root: ParentNode,
+) {
+  const doc = proseMirror.ownerDocument;
+  const active =
+    root instanceof ShadowRoot ? root.activeElement : doc.activeElement;
+  if (active !== proseMirror) {
+    proseMirror.focus({ preventScroll: true });
+  }
+  const selection =
+    root instanceof ShadowRoot &&
+    typeof (root as ShadowRootWithSelection).getSelection === "function"
+      ? (root as ShadowRootWithSelection).getSelection!()
+      : doc.getSelection();
+  if (!selection) return;
+  const maxOffset =
+    position.node.nodeType === TEXT_NODE_TYPE
+      ? (position.node.textContent?.length ?? 0)
+      : position.node.childNodes.length;
+  const clampedOffset = Math.max(0, Math.min(position.offset, maxOffset));
+
+  const applyRange = () => {
+    const range = doc.createRange();
+    range.setStart(position.node, clampedOffset);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  applyRange();
+  // Sync ProseMirror's internal selection immediately; if its recent-focus guard
+  // (lastFocus < 200ms at doc start) clears lastFocus and reverts once, re-apply once.
+  doc.dispatchEvent(new Event("selectionchange"));
+  if (
+    selection.anchorNode !== position.node ||
+    selection.anchorOffset !== clampedOffset
+  ) {
+    applyRange();
+    doc.dispatchEvent(new Event("selectionchange"));
+  }
+}
+
+function isEditableTextBlock(element: Element | null): element is HTMLElement {
+  if (!(element instanceof HTMLElement)) return false;
+  if (!element.classList.contains("tpl-block")) return false;
+  const type = element.dataset.blockType;
+  return type === "paragraph" || type === "title";
+}
+
 export const AUTO_SAVE_DEBOUNCE_MS = 2000;
 
 export type SaveSerializer<TArgs extends unknown[], TResult> = {
@@ -874,6 +1334,11 @@ export function customizeTemplaticalEditor(
   let pendingCoalesceKey: string | null = null;
   let activeDragCleanup: (() => void) | null = null;
   let clearSuppressedClick: (() => void) | null = null;
+  let selectedTextBlockOnMouseDown: HTMLElement | null = null;
+  let mouseDownPoint: { x: number; y: number } | null = null;
+  let pendingCaretBlock: HTMLElement | null = null;
+  let cancelPendingCaret: (() => void) | null = null;
+  let dispatchingEditDblClick = false;
 
   history.seedIfEmpty(editor.getContent());
 
@@ -1579,7 +2044,229 @@ export function customizeTemplaticalEditor(
     attributes: true,
     attributeFilter: ["title", "class", "style"],
   });
+  function scheduleCaretPlacement(block: HTMLElement, anchor: CaretTextAnchor) {
+    cancelPendingCaret?.();
+    let caretObserver: MutationObserver | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let rafId: number | undefined;
+
+    const cleanup = () => {
+      caretObserver?.disconnect();
+      caretObserver = null;
+      clearTimeout(timeoutId);
+      timeoutId = undefined;
+      if (rafId !== undefined) {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      if (pendingCaretBlock === block) pendingCaretBlock = null;
+      if (cancelPendingCaret === cleanup) cancelPendingCaret = null;
+    };
+
+    const applyWhenFocused = () => {
+      const proseMirror = block.querySelector<HTMLElement>(
+        ".tpl-text-editor-wrapper .ProseMirror",
+      );
+      if (
+        !proseMirror ||
+        !proseMirror.classList.contains("ProseMirror-focused")
+      )
+        return false;
+      caretObserver?.disconnect();
+      caretObserver = null;
+      clearTimeout(timeoutId);
+      timeoutId = undefined;
+      // TipTap's focus("end") queues a rAF for view.focus() right before this MutationObserver microtask,
+      // so queuing our rAF here runs strictly after it in the same frame before paint.
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        if (!block.isConnected || !proseMirror.isConnected) {
+          cleanup();
+          return;
+        }
+        const position = resolveCaretTextAnchor(proseMirror, anchor);
+        placeCaretInProseMirror(proseMirror, position, root);
+        cleanup();
+      });
+      return true;
+    };
+
+    pendingCaretBlock = block;
+    cancelPendingCaret = cleanup;
+
+    if (applyWhenFocused()) return;
+
+    caretObserver = new MutationObserver(() => {
+      applyWhenFocused();
+    });
+    caretObserver.observe(block, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    timeoutId = setTimeout(cleanup, 2000);
+  }
+
+  function findTargetEditableTextBlock(target: Element): HTMLElement | null {
+    if (target.closest(".tpl-preview-mode")) return null;
+    if (
+      target.closest(
+        `${NON_EDITABLE_ATOM_SELECTOR}, button, input, textarea, select`,
+      )
+    ) {
+      return null;
+    }
+    const blockContent = target.closest<HTMLElement>(".tpl-block-content");
+    const block = blockContent?.parentElement ?? null;
+    if (!blockContent || !isEditableTextBlock(block)) return null;
+    if (block.hasAttribute("data-tpl-picked")) return null;
+    return block;
+  }
+
+  function enterTextBlockEditAtPoint(
+    block: HTMLElement,
+    clientX: number,
+    clientY: number,
+  ) {
+    const textContent = block.querySelector<HTMLElement>(".tpl-text-content");
+    if (!textContent) return;
+    const position = resolveCaretPointInElement(
+      textContent,
+      clientX,
+      clientY,
+      root,
+    );
+    const anchor = computeCaretTextAnchor(textContent, position);
+    scheduleCaretPlacement(block, anchor);
+    dispatchingEditDblClick = true;
+    try {
+      textContent.dispatchEvent(
+        new MouseEvent("dblclick", {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+        }),
+      );
+    } finally {
+      dispatchingEditDblClick = false;
+    }
+  }
+
+  function onTextBlockMouseDown(event: Event) {
+    cancelPendingCaret?.();
+    selectedTextBlockOnMouseDown = null;
+    mouseDownPoint = null;
+    if (
+      !(event instanceof MouseEvent) ||
+      event.button !== 0 ||
+      activeDragCleanup ||
+      isVersionPreviewing()
+    ) {
+      return;
+    }
+    if (!(event.target instanceof Element)) return;
+    const block = findTargetEditableTextBlock(event.target);
+    if (!block) return;
+
+    const proseMirror = block.querySelector<HTMLElement>(
+      ".tpl-text-editor-wrapper .ProseMirror",
+    );
+    if (proseMirror) {
+      if (event.target.closest(".ProseMirror")) return;
+      // Clicking in .tpl-text-editable or .tpl-block-content padding should keep edit mode open
+      // and place the caret at the nearest text position rather than blurring or exiting.
+      event.preventDefault();
+      event.stopPropagation();
+      const position = resolveCaretPointInElement(
+        proseMirror,
+        event.clientX,
+        event.clientY,
+        root,
+      );
+      placeCaretInProseMirror(proseMirror, position, root);
+      return;
+    }
+
+    if (block.classList.contains("tpl-block--selected")) {
+      selectedTextBlockOnMouseDown = block;
+      mouseDownPoint = { x: event.clientX, y: event.clientY };
+    }
+  }
+
+  function onTextBlockClick(event: Event) {
+    const selectedBlock = selectedTextBlockOnMouseDown;
+    const downPoint = mouseDownPoint;
+    selectedTextBlockOnMouseDown = null;
+    mouseDownPoint = null;
+    if (
+      !(event instanceof MouseEvent) ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      activeDragCleanup ||
+      isVersionPreviewing()
+    ) {
+      return;
+    }
+    if (!(event.target instanceof Element)) return;
+    const block = findTargetEditableTextBlock(event.target);
+    if (!block || block !== selectedBlock) return;
+    if (block.querySelector(".tpl-text-editor-wrapper")) return;
+    if (
+      downPoint &&
+      event.detail < 2 &&
+      Math.hypot(event.clientX - downPoint.x, event.clientY - downPoint.y) > 6
+    ) {
+      return;
+    }
+    if (event.target.closest("a")) {
+      event.preventDefault();
+    }
+    enterTextBlockEditAtPoint(block, event.clientX, event.clientY);
+  }
+
+  function onTextBlockDblClick(event: Event) {
+    if (
+      dispatchingEditDblClick ||
+      !(event instanceof MouseEvent) ||
+      !event.isTrusted ||
+      activeDragCleanup ||
+      isVersionPreviewing()
+    ) {
+      return;
+    }
+    if (!(event.target instanceof Element)) return;
+    const block = findTargetEditableTextBlock(event.target);
+    if (!block) return;
+    if (block.querySelector(".tpl-text-editor-wrapper")) return;
+    if (pendingCaretBlock === block) return;
+    const textContent = block.querySelector<HTMLElement>(".tpl-text-content");
+    if (!textContent) return;
+    const position = resolveCaretPointInElement(
+      textContent,
+      event.clientX,
+      event.clientY,
+      root,
+    );
+    scheduleCaretPlacement(
+      block,
+      computeCaretTextAnchor(textContent, position),
+    );
+  }
+
+  function onRootKeyDownCapture() {
+    cancelPendingCaret?.();
+  }
+
   root.addEventListener("mouseover", onMouseOver);
+  root.addEventListener("mousedown", onTextBlockMouseDown, true);
+  root.addEventListener("click", onTextBlockClick, true);
+  root.addEventListener("dblclick", onTextBlockDblClick, true);
+  root.addEventListener("keydown", onRootKeyDownCapture, true);
   root.addEventListener("pointerdown", onPointerDown);
   root.addEventListener("pointerup", onRootPointerUp);
   root.addEventListener("click", onRootClick);
@@ -1596,6 +2283,7 @@ export function customizeTemplaticalEditor(
   return () => {
     activeDragCleanup?.();
     clearSuppressedClick?.();
+    cancelPendingCaret?.();
     resizeObserver?.disconnect();
     observer.disconnect();
     style.remove();
@@ -1615,6 +2303,10 @@ export function customizeTemplaticalEditor(
     for (const box of root.querySelectorAll(`.${IMAGE_RESIZE_BOX_CLASS}`))
       box.remove();
     root.removeEventListener("mouseover", onMouseOver);
+    root.removeEventListener("mousedown", onTextBlockMouseDown, true);
+    root.removeEventListener("click", onTextBlockClick, true);
+    root.removeEventListener("dblclick", onTextBlockDblClick, true);
+    root.removeEventListener("keydown", onRootKeyDownCapture, true);
     root.removeEventListener("pointerdown", onPointerDown);
     root.removeEventListener("pointerup", onRootPointerUp);
     root.removeEventListener("click", onRootClick);

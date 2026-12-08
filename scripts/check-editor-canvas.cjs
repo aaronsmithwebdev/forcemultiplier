@@ -1,22 +1,32 @@
 // Run with node scripts/check-editor-canvas.cjs; no application credentials needed.
 const assert = require("node:assert/strict");
 const http = require("node:http");
+const path = require("node:path");
 const { build } = require("esbuild");
 const { chromium } = require("@playwright/test");
 
 (async () => {
+  const outdir = path.join(process.cwd(), ".esbuild-check-canvas");
   const bundle = await build({
     stdin: {
       contents: `
         import { init } from '@templatical/editor';
-        import { createDefaultTemplateContent, createSectionBlock, createParagraphBlock, createImageBlock } from '@templatical/types';
+        import { createDefaultTemplateContent, createSectionBlock, createParagraphBlock, createTitleBlock, createImageBlock } from '@templatical/types';
         import { customizeTemplaticalEditor } from './components/templatical-editor';
         const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="#256248"/></svg>');
         const content = createDefaultTemplateContent();
         content.blocks = [
           createSectionBlock({
             children: [[
-              createParagraphBlock({ content: '<p>Edge to edge</p>' }),
+              createParagraphBlock({
+                content: '<p>Edge to edge paragraph text</p><p>Second line here.</p>',
+                styles: { padding: { top: 12, right: 12, bottom: 12, left: 12 } },
+              }),
+              createTitleBlock({
+                content: 'Heading block title',
+                level: 2,
+                styles: { padding: { top: 12, right: 12, bottom: 12, left: 12 } },
+              }),
               createImageBlock({ src: svg, alt: 'Sample graphic', width: 300, align: 'center' }),
             ]],
           }),
@@ -60,19 +70,32 @@ const { chromium } = require("@playwright/test");
       resolveDir: process.cwd(),
     },
     bundle: true,
+    splitting: true,
     format: "esm",
+    outdir,
     write: false,
     target: "es2022",
   });
-  const server = http.createServer((request, response) => {
-    response.setHeader(
-      "Content-Type",
-      request.url === "/editor.js" ? "text/javascript" : "text/html",
+  const outputFiles = new Map(
+    bundle.outputFiles.map((file) => [
+      "/" + path.basename(file.path),
+      file.contents,
+    ]),
+  );
+  const entryPath =
+    "/" +
+    path.basename(
+      bundle.outputFiles.find((file) => file.path.endsWith("stdin.js")).path,
     );
+  const server = http.createServer((request, response) => {
+    if (outputFiles.has(request.url)) {
+      response.setHeader("Content-Type", "text/javascript");
+      response.end(outputFiles.get(request.url));
+      return;
+    }
+    response.setHeader("Content-Type", "text/html");
     response.end(
-      request.url === "/editor.js"
-        ? bundle.outputFiles[0].contents
-        : '<div id="editor" style="height:900px"></div><script type="module" src="/editor.js"></script>',
+      `<div id="editor" style="height:900px"></div><script type="module" src="${entryPath}"></script>`,
     );
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -198,7 +221,7 @@ const { chromium } = require("@playwright/test");
     const getImageWidth = () =>
       page.evaluate(() => {
         const section = window.editor.getContent().blocks[0];
-        return section.children[0][1].width;
+        return section.children[0][2].width;
       });
 
     // Drag bottom-right corner left by 50px on a centered 300px image -> 200px.
@@ -518,6 +541,105 @@ const { chromium } = require("@playwright/test");
         getComputedStyle(persistent).display !== "none" &&
         parseFloat(getComputedStyle(persistent).opacity) < 0.6
       );
+    });
+
+    // Verify paragraph and heading (title) cursor style and click-anywhere caret placement.
+    const paragraphTarget = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const p = root.querySelector(
+        '.tpl-block[data-block-type="paragraph"] .tpl-text-content p',
+      );
+      const r = p.getBoundingClientRect();
+      return { x: r.left + 65, y: r.top + 8 };
+    });
+    await page.mouse.click(paragraphTarget.x, paragraphTarget.y);
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const block = root.querySelector(
+        '.tpl-block[data-block-type="paragraph"]',
+      );
+      return (
+        block.classList.contains("tpl-block--selected") &&
+        getComputedStyle(block.querySelector(".tpl-block-content")).cursor ===
+          "text"
+      );
+    });
+    // Single-clicking inside the selected paragraph enters edit mode at the clicked position (not end).
+    await page.mouse.click(paragraphTarget.x, paragraphTarget.y);
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const pm = root.querySelector(
+        '.tpl-block[data-block-type="paragraph"] .ProseMirror.ProseMirror-focused',
+      );
+      return Boolean(pm && getComputedStyle(pm).cursor === "text");
+    });
+    await page.waitForTimeout(40);
+    await page.keyboard.type("MID");
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const ps = root.querySelectorAll(
+        '.tpl-block[data-block-type="paragraph"] .ProseMirror p',
+      );
+      return (
+        ps[0]?.textContent?.includes("MID") &&
+        !ps[0]?.textContent?.endsWith("MID") &&
+        ps[1]?.textContent === "Second line here."
+      );
+    });
+    // Clicking outer block padding while editing keeps edit mode open and moves caret to start.
+    const paragraphLeftPad = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const c = root.querySelector(
+        '.tpl-block[data-block-type="paragraph"] .tpl-block-content',
+      );
+      const r = c.getBoundingClientRect();
+      return { x: r.left + 3, y: r.top + 18 };
+    });
+    await page.mouse.click(paragraphLeftPad.x, paragraphLeftPad.y);
+    await page.keyboard.type("START-");
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const p = root.querySelector(
+        '.tpl-block[data-block-type="paragraph"] .ProseMirror p',
+      );
+      return p?.textContent?.startsWith("START-Edge");
+    });
+
+    // Same interaction for heading (title) block: select -> text cursor -> click to place caret -> padding click stays open.
+    const titleTarget = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const h = root.querySelector(
+        '.tpl-block[data-block-type="title"] .tpl-text-content',
+      );
+      const r = h.getBoundingClientRect();
+      return { x: r.left + 95, y: r.top + r.height / 2 };
+    });
+    await page.mouse.click(titleTarget.x, titleTarget.y);
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const block = root.querySelector('.tpl-block[data-block-type="title"]');
+      return (
+        block.classList.contains("tpl-block--selected") &&
+        getComputedStyle(block.querySelector(".tpl-block-content")).cursor ===
+          "text"
+      );
+    });
+    await page.mouse.click(titleTarget.x, titleTarget.y);
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const pm = root.querySelector(
+        '.tpl-block[data-block-type="title"] .ProseMirror.ProseMirror-focused',
+      );
+      return Boolean(pm && getComputedStyle(pm).cursor === "text");
+    });
+    await page.waitForTimeout(40);
+    await page.keyboard.type("X");
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const text =
+        root.querySelector('.tpl-block[data-block-type="title"] .ProseMirror p')
+          ?.textContent ?? "";
+      return text.includes("X") && !text.endsWith("X");
     });
 
     await page.evaluate(() => window.restore());

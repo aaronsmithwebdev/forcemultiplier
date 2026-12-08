@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import type { LintIssue } from "@templatical/quality";
 import type { ImageBlock, TemplateContent } from "@templatical/types";
 import {
+  collectEditableTextBlocks,
+  computeCaretTextAnchor,
   computeCornerResizeWidth,
   findImageBlock,
   issueMessagesByBlock,
+  resolveCaretTextAnchor,
   syncImageResizeHandles,
   syncSectionColumnResizers,
   syncSectionTabs,
@@ -699,4 +702,155 @@ test("syncSectionColumnResizers applies custom widths, injects N-1 dividers, sta
   );
   assert.equal(resizers[0].removed, true);
   assert.equal(resizers[1].removed, true);
+});
+
+test("computeCaretTextAnchor and resolveCaretTextAnchor map static text blocks to ProseMirror accurately", () => {
+  type FakeNode = {
+    nodeType: number;
+    parentNode: FakeElement | null;
+    childNodes: FakeNode[];
+    data?: string;
+    textContent?: string;
+  };
+  type FakeElement = FakeNode & {
+    tagName: string;
+    attrs: Record<string, string>;
+    className: string;
+    matches(selector: string): boolean;
+    contains(node: FakeNode): boolean;
+  };
+
+  const makeText = (data: string): FakeNode => ({
+    nodeType: 3,
+    parentNode: null,
+    childNodes: [],
+    data,
+    textContent: data,
+  });
+
+  const makeEl = (
+    tagName: string,
+    children: FakeNode[] = [],
+    opts: { attrs?: Record<string, string>; className?: string } = {},
+  ): FakeElement => {
+    const el: FakeElement = {
+      nodeType: 1,
+      tagName: tagName.toUpperCase(),
+      parentNode: null,
+      childNodes: [],
+      attrs: opts.attrs ?? {},
+      className: opts.className ?? "",
+      matches(selector) {
+        return selector.split(",").some((part) => {
+          const trimmed = part.trim();
+          if (trimmed === "[data-merge-tag]")
+            return "data-merge-tag" in this.attrs;
+          if (trimmed === "[data-logic-merge-tag]")
+            return "data-logic-merge-tag" in this.attrs;
+          if (trimmed === ".tpl-merge-tag-node")
+            return this.className.split(/\s+/).includes("tpl-merge-tag-node");
+          if (trimmed === '[contenteditable="false"]')
+            return this.attrs.contenteditable === "false";
+          return false;
+        });
+      },
+      contains(target) {
+        let cur: FakeNode | null = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+    };
+    for (const child of children) {
+      child.parentNode = el;
+      el.childNodes.push(child);
+    }
+    return el;
+  };
+
+  // Multi-paragraph static view with inline formatting and a merge tag pill.
+  const staticP1Lead = makeText("Hello ");
+  const staticP1Tag = makeEl("span", [makeText("First Name")], {
+    attrs: { "data-merge-tag": "{{first_name}}" },
+  });
+  const staticP1Tail = makeText(", welcome!");
+  const staticP2Text = makeText("Second line");
+  const staticContainer = makeEl("div", [
+    makeEl("p", [staticP1Lead, staticP1Tag, makeEl("strong", [staticP1Tail])]),
+    makeEl("p", [staticP2Text]),
+  ]) as unknown as HTMLElement;
+
+  // Matching ProseMirror DOM with atom NodeView for the merge tag.
+  const pmP1Lead = makeText("Hello ");
+  const pmP1Atom = makeEl("span", [makeText("First Name")], {
+    className: "tpl-merge-tag-node",
+    attrs: { contenteditable: "false" },
+  });
+  const pmP1Tail = makeText(", welcome!");
+  const pmP2Text = makeText("Second line");
+  const pmContainer = makeEl("div", [
+    makeEl("p", [pmP1Lead, pmP1Atom, makeEl("strong", [pmP1Tail])]),
+    makeEl("p", [pmP2Text]),
+  ]) as unknown as HTMLElement;
+
+  assert.equal(collectEditableTextBlocks(staticContainer).length, 2);
+
+  // Caret after merge tag in paragraph 1 maps to the exact same offset in ProseMirror.
+  const afterTagAnchor = computeCaretTextAnchor(staticContainer, {
+    node: staticP1Tail as unknown as Node,
+    offset: 5,
+  });
+  assert.deepEqual(afterTagAnchor, {
+    blockIndex: 0,
+    offsetInBlock: 11,
+    flatOffset: 11,
+  });
+  const resolvedAfterTag = resolveCaretTextAnchor(pmContainer, afterTagAnchor);
+  assert.equal(resolvedAfterTag.node, pmP1Tail);
+  assert.equal(resolvedAfterTag.offset, 5);
+
+  // End of paragraph 1 and start of paragraph 2 stay distinct.
+  const endOfP1 = computeCaretTextAnchor(staticContainer, {
+    node: staticP1Tail as unknown as Node,
+    offset: 10,
+  });
+  const startOfP2 = computeCaretTextAnchor(staticContainer, {
+    node: staticP2Text as unknown as Node,
+    offset: 0,
+  });
+  assert.equal(resolveCaretTextAnchor(pmContainer, endOfP1).node, pmP1Tail);
+  assert.equal(resolveCaretTextAnchor(pmContainer, endOfP1).offset, 10);
+  assert.equal(resolveCaretTextAnchor(pmContainer, startOfP2).node, pmP2Text);
+  assert.equal(resolveCaretTextAnchor(pmContainer, startOfP2).offset, 0);
+
+  // Heading (<h2>) maps cleanly to ProseMirror (<div class="ProseMirror"><p>...</p></div>).
+  const staticHeadingText = makeText("Welcome to the Summit");
+  const staticHeading = makeEl("h2", [
+    staticHeadingText,
+  ]) as unknown as HTMLElement;
+  const pmHeadingText = makeText("Welcome to the Summit");
+  const pmHeading = makeEl("div", [
+    makeEl("p", [pmHeadingText]),
+  ]) as unknown as HTMLElement;
+
+  const headingAnchor = computeCaretTextAnchor(staticHeading, {
+    node: staticHeadingText as unknown as Node,
+    offset: 7,
+  });
+  const resolvedHeading = resolveCaretTextAnchor(pmHeading, headingAnchor);
+  assert.equal(resolvedHeading.node, pmHeadingText);
+  assert.equal(resolvedHeading.offset, 7);
+
+  // Empty paragraph resolves safely to the paragraph element at offset 0.
+  const emptyP = makeEl("p", []);
+  const emptyPm = makeEl("div", [emptyP]) as unknown as HTMLElement;
+  const resolvedEmpty = resolveCaretTextAnchor(emptyPm, {
+    blockIndex: 0,
+    offsetInBlock: 3,
+    flatOffset: 3,
+  });
+  assert.equal(resolvedEmpty.node, emptyP);
+  assert.equal(resolvedEmpty.offset, 0);
 });
