@@ -24,6 +24,7 @@ test("sidebar keeps every destination for admins and opens the active section", 
   for (const href of [
     "/audiences",
     "/campaigns",
+    "/contacts",
     "/events",
     "/lists",
     "/activity",
@@ -47,6 +48,10 @@ test("sidebar keeps every destination for admins and opens the active section", 
   );
   assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);
 
+  const contact = navigationAt("/contacts/0038d00000ABCDE", "member");
+  assert.match(contact, /aria-current="page" href="\/contacts"/);
+  assert.equal((contact.match(/<details[^>]* open=""/g) ?? []).length, 1);
+
   const campaign = navigationAt("/campaigns/example/design", "admin");
   assert.match(campaign, /aria-current="page" href="\/campaigns"/);
   assert.doesNotMatch(campaign, /<details[^>]* open=""/);
@@ -55,6 +60,7 @@ test("sidebar keeps every destination for admins and opens the active section", 
 test("sidebar hides admin-only destinations from members", () => {
   const html = navigationAt("/audiences", "member");
   assert.ok(html.includes('href="/audiences"'));
+  assert.ok(html.includes('href="/contacts"'));
   assert.ok(html.includes('href="/account"'));
   assert.ok(!html.includes('href="/users"'));
   assert.ok(!html.includes('href="/connections"'));

@@ -1612,6 +1612,13 @@ summary {
 .search-box:focus-within {
   outline: 2px solid #7aa287;
 }
+.contacts-filter-select {
+  width: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 11px;
+}
 .empty {
   text-align: center;
   padding: 68px 24px 73px;

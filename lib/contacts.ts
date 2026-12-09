@@ -1,4 +1,219 @@
+import { Prisma, type ContactMirrorSync } from "@prisma/client";
 import { db } from "./db";
+import { defaultTimeZone, formatDate } from "./time-zone";
+
+export const MIRROR_CONTACTS_PAGE_SIZE = 50;
+const MAX_CONTACTS_PAGE = 3_000;
+
+export type MirrorContactStatus =
+  "all" | "not_opted_out" | "opted_out" | "no_email";
+
+export function parseMirrorContactStatus(value?: string): MirrorContactStatus {
+  if (
+    value === "not_opted_out" ||
+    value === "opted_out" ||
+    value === "no_email"
+  )
+    return value;
+  return "all";
+}
+
+export function parseContactsPage(value?: string) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0
+    ? Math.min(parsed, MAX_CONTACTS_PAGE)
+    : 1;
+}
+
+export function mirrorContactName(contact: {
+  firstName: string | null;
+  lastName: string | null;
+}) {
+  return (
+    [contact.firstName, contact.lastName].filter(Boolean).join(" ") ||
+    "Unnamed contact"
+  );
+}
+
+export function contactsPageHref({
+  q = "",
+  status = "all",
+  page = 1,
+}: {
+  q?: string;
+  status?: MirrorContactStatus;
+  page?: number;
+}) {
+  const params = new URLSearchParams();
+  const search = q.trim().slice(0, 100);
+  if (search) params.set("q", search);
+  if (status !== "all") params.set("status", status);
+  if (page > 1) params.set("page", String(page));
+  const query = params.toString();
+  return query ? `/contacts?${query}` : "/contacts";
+}
+
+// ponytail: Unindexed ILIKE filters and OFFSET pagination scan active org rows; add pg_trgm indexes and keyset pagination if mirror lookups become slow.
+export function mirrorContactsWhere(
+  orgId: string,
+  search = "",
+  status: MirrorContactStatus = "all",
+): Prisma.ContactMirrorWhereInput {
+  const terms = search
+    .trim()
+    .slice(0, 100)
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 5);
+  return {
+    orgId,
+    deletedAt: null,
+    ...(status === "not_opted_out"
+      ? { optedOut: false }
+      : status === "opted_out"
+        ? { optedOut: true }
+        : status === "no_email"
+          ? { email: null }
+          : {}),
+    ...(terms.length
+      ? {
+          AND: terms.map((term) => ({
+            OR: [
+              { firstName: { contains: term, mode: "insensitive" } },
+              { lastName: { contains: term, mode: "insensitive" } },
+              { email: { contains: term, mode: "insensitive" } },
+              { salesforceId: { contains: term, mode: "insensitive" } },
+            ],
+          })),
+        }
+      : {}),
+  };
+}
+
+export function mirrorStatusSummary(
+  sync: Pick<
+    ContactMirrorSync,
+    | "enabled"
+    | "phase"
+    | "processed"
+    | "total"
+    | "lastCompletedAt"
+    | "error"
+    | "orgId"
+  > | null,
+  timeZone = defaultTimeZone,
+) {
+  if (!sync || !sync.orgId)
+    return "The Salesforce Contact mirror has not run yet.";
+  const last = sync.lastCompletedAt
+    ? ` Last completed ${formatDate(sync.lastCompletedAt, timeZone)}.`
+    : "";
+  if (sync.error) return `Last sync error: ${sync.error}${last}`;
+  if (!sync.enabled) return `Mirror sync is paused.${last}`;
+  if (
+    sync.phase === "bootstrap" ||
+    sync.phase === "incremental" ||
+    sync.phase === "excluded"
+  ) {
+    const progress = sync.total
+      ? `${sync.processed.toLocaleString()} of ${sync.total.toLocaleString()} Contacts processed.`
+      : `${sync.processed.toLocaleString()} Contacts processed.`;
+    return `Mirror sync is running (${progress})${last}`;
+  }
+  if (sync.phase === "backfill")
+    return `Mirror is filling newly added fields (${sync.processed.toLocaleString()} Contacts checked).${last}`;
+  return sync.lastCompletedAt
+    ? `Mirror is up to date. Last completed ${formatDate(sync.lastCompletedAt, timeZone)}.`
+    : "Mirror sync is enabled and waiting for its next run.";
+}
+
+export async function listMirrorContacts({
+  q = "",
+  status = "all",
+  page = 1,
+}: {
+  q?: string;
+  status?: MirrorContactStatus;
+  page?: number;
+}) {
+  const search = q.trim().slice(0, 100);
+  const currentPage = parseContactsPage(String(page));
+  const [sync, salesforce, settings] = await Promise.all([
+    db.contactMirrorSync.findUnique({ where: { id: "salesforce" } }),
+    db.connection.findUnique({
+      where: { provider: "salesforce" },
+      select: { externalId: true, tokens: true, instanceUrl: true },
+    }),
+    db.workspaceSettings.findUnique({
+      where: { id: "workspace" },
+      select: { timeZone: true },
+    }),
+  ]);
+  const timeZone = settings?.timeZone ?? defaultTimeZone;
+  const salesforceConnected = Boolean(
+    salesforce?.tokens && salesforce.externalId,
+  );
+  const orgMismatch = Boolean(
+    salesforceConnected && sync?.orgId && sync.orgId !== salesforce?.externalId,
+  );
+  const currentOrg = Boolean(
+    salesforceConnected && sync?.orgId && sync.orgId === salesforce?.externalId,
+  );
+  const extraFields = Array.isArray(sync?.fields)
+    ? sync.fields.filter((field): field is string => typeof field === "string")
+    : [];
+
+  if (!currentOrg || !sync?.orgId) {
+    return {
+      contacts: [],
+      totalCount: 0,
+      filteredCount: 0,
+      extraFields: [],
+      page: currentPage,
+      search,
+      status,
+      timeZone,
+      salesforceConnected,
+      orgMismatch,
+      sync,
+    };
+  }
+
+  const orgId = sync.orgId;
+  const filtered = Boolean(search || status !== "all");
+  const where = mirrorContactsWhere(orgId, search, status);
+  const [totalCount, filteredCount, contacts] = await Promise.all([
+    db.contactMirror.count({ where: { orgId, deletedAt: null } }),
+    filtered
+      ? db.contactMirror.count({ where })
+      : Promise.resolve<number | null>(null),
+    db.contactMirror.findMany({
+      where,
+      orderBy: [
+        { lastName: "asc" },
+        { firstName: "asc" },
+        { email: "asc" },
+        { salesforceId: "asc" },
+      ],
+      skip: (currentPage - 1) * MIRROR_CONTACTS_PAGE_SIZE,
+      take: MIRROR_CONTACTS_PAGE_SIZE,
+    }),
+  ]);
+
+  return {
+    contacts,
+    totalCount,
+    filteredCount: filteredCount ?? totalCount,
+    extraFields,
+    page: currentPage,
+    search,
+    status,
+    timeZone,
+    salesforceConnected,
+    orgMismatch,
+    sync,
+  };
+}
 
 type FieldSnapshot = {
   data: unknown;

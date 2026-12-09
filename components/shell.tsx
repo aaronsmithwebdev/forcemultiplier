@@ -31,6 +31,7 @@ function navGroups(role: "admin" | "member"): NavGroup[] {
       label: "Audience data",
       icon: Database,
       links: [
+        ["/contacts", "Contacts"],
         ["/events", "Funraisin events"],
         ["/lists", "Constant Contact lists"],
         ["/activity", "Pull history"],

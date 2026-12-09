@@ -49,10 +49,10 @@ export default async function Page({
     <div className="contact-detail-page">
       <Link
         className="back-link"
-        href={backAudience ? `/audiences/${backAudience.id}` : "/audiences"}
+        href={backAudience ? `/audiences/${backAudience.id}` : "/contacts"}
       >
         <ArrowLeft size={15} />
-        {backAudience ? `Back to ${backAudience.name}` : "Back to audiences"}
+        {backAudience ? `Back to ${backAudience.name}` : "Back to contacts"}
       </Link>
       <Heading
         title={contact.name}
