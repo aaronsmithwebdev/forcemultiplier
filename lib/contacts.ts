@@ -189,12 +189,7 @@ export async function listMirrorContacts({
       : Promise.resolve<number | null>(null),
     db.contactMirror.findMany({
       where,
-      orderBy: [
-        { lastName: "asc" },
-        { firstName: "asc" },
-        { email: "asc" },
-        { salesforceId: "asc" },
-      ],
+      orderBy: [{ systemModstamp: "desc" }, { salesforceId: "asc" }],
       skip: (currentPage - 1) * MIRROR_CONTACTS_PAGE_SIZE,
       take: MIRROR_CONTACTS_PAGE_SIZE,
     }),
