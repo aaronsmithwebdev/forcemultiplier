@@ -37,6 +37,7 @@ const IMAGE_RESIZE_BADGE_CLASS = "fm-image-resize-badge";
 const HISTORY_CONTROLS_CLASS = "fm-history-controls";
 const HISTORY_BUTTON_CLASS = "fm-history-btn";
 const SAVED_INDICATOR_CLASS = "fm-saved-indicator";
+const WARNINGS_TOGGLE_CLASS = "fm-warnings-toggle";
 const NON_EDITABLE_ATOM_SELECTOR =
   '[data-merge-tag], [data-logic-merge-tag], .tpl-merge-tag-node, [contenteditable="false"]';
 const BLOCK_CONTAINER_TAGS = new Set([
@@ -61,6 +62,8 @@ const REDO_ICON_SVG =
   '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>';
 const SAVED_CHECK_ICON_SVG =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const ACCESSIBILITY_ICON_SVG =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="16" cy="4" r="1"/><path d="m18 19 1-7-6 1"/><path d="m5 8 3-3 5.5 3-2.36 3.5"/><path d="M4.24 14.5a5 5 0 0 0 6.88 6"/><path d="M13.76 17.5a5 5 0 0 0-6.88-6"/></svg>';
 
 const SECTION_COLUMNS_OPTION_VALUES = ["1", "2", "3", "1-2", "2-1"];
 
@@ -514,7 +517,78 @@ img[data-social-icon] { filter: drop-shadow(0 0 1px rgba(15, 23, 42, 0.35)); }
 .tpl-header-right:has(> [data-testid="template-save"]:disabled) > .${SAVED_INDICATOR_CLASS} {
   display: none;
 }
+.${WARNINGS_TOGGLE_CLASS} {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  border: none;
+  border-radius: var(--tpl-radius-sm, 6px);
+  background: transparent;
+  color: var(--tpl-text-muted, #64748b);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.${WARNINGS_TOGGLE_CLASS}:hover {
+  background: var(--tpl-bg-hover, #f1f5f9);
+}
+.${WARNINGS_TOGGLE_CLASS}:active {
+  transform: scale(0.95);
+}
+.${WARNINGS_TOGGLE_CLASS}:focus-visible {
+  outline: none;
+  box-shadow: var(--tpl-ring, 0 0 0 3px rgba(37, 98, 72, 0.25));
+}
+.${WARNINGS_TOGGLE_CLASS}[aria-pressed="true"] {
+  color: var(--tpl-primary, #256248);
+  background: var(--tpl-primary-light, rgba(37, 98, 72, 0.12));
+}
+.tpl:not(:has(.${WARNINGS_TOGGLE_CLASS}[aria-pressed="true"])) .tpl-block > span[role="img"][title],
+.tpl-preview-mode .tpl-block > span[role="img"][title] {
+  display: none !important;
+}
 `;
+
+export function syncWarningsToggle(
+  root: ParentNode,
+  showWarnings: boolean,
+  doc = document,
+) {
+  const headerCenter = root.querySelector<HTMLElement>(".tpl-header-center");
+  if (!headerCenter) return;
+  let button = headerCenter.querySelector<HTMLButtonElement>(
+    `:scope > .${WARNINGS_TOGGLE_CLASS}`,
+  );
+  if (!button) {
+    button = doc.createElement("button");
+    button.type = "button";
+    button.className = WARNINGS_TOGGLE_CLASS;
+    button.setAttribute("data-testid", "fm-warnings-toggle");
+    button.innerHTML = ACCESSIBILITY_ICON_SVG;
+    const darkModeToggle = headerCenter.querySelector<HTMLElement>(
+      ":scope > .tpl-dark-mode-toggle",
+    );
+    if (darkModeToggle) {
+      headerCenter.insertBefore(button, darkModeToggle.nextSibling);
+    } else {
+      headerCenter.appendChild(button);
+    }
+  }
+  const pressed = showWarnings ? "true" : "false";
+  const label = showWarnings
+    ? "Hide block & accessibility warnings"
+    : "Show block & accessibility warnings";
+  if (button.getAttribute("aria-pressed") !== pressed) {
+    button.setAttribute("aria-pressed", pressed);
+  }
+  if (button.getAttribute("aria-label") !== label) {
+    button.setAttribute("aria-label", label);
+  }
+  if (button.title !== label) {
+    button.title = label;
+  }
+}
 
 export function syncSavedIndicator(
   root: ParentNode,
@@ -1330,6 +1404,7 @@ export function customizeTemplaticalEditor(
   let nativeUndoTimer: ReturnType<typeof setTimeout> | undefined;
   let isApplyingHistory = false;
   let hasShownSaved = false;
+  let showWarnings = false;
   let nativeUndoPending = false;
   let pendingCoalesceKey: string | null = null;
   let activeDragCleanup: (() => void) | null = null;
@@ -1390,6 +1465,10 @@ export function customizeTemplaticalEditor(
       },
       document,
     );
+  }
+
+  function renderWarningsToggle() {
+    syncWarningsToggle(root, showWarnings, document);
   }
 
   function captureSnapshot(coalesceKey?: string | null) {
@@ -1526,6 +1605,7 @@ export function customizeTemplaticalEditor(
     syncSectionTabs(root);
     refreshSavedIndicator();
     renderHistoryControls();
+    renderWarningsToggle();
     if (!activeDragCleanup) {
       syncSectionColumnResizers(
         root,
@@ -1595,6 +1675,17 @@ export function customizeTemplaticalEditor(
         if (action === "undo" || action === "redo") {
           applyHistoryAction(action);
         }
+        return;
+      }
+      const warningsBtn = event.target.closest<HTMLButtonElement>(
+        `.${WARNINGS_TOGGLE_CLASS}`,
+      );
+      if (warningsBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        showWarnings = !showWarnings;
+        renderWarningsToggle();
+        if (showWarnings) update();
         return;
       }
     }
@@ -2018,6 +2109,7 @@ export function customizeTemplaticalEditor(
           record.target.closest(`.${COLUMN_RESIZER_CLASS}`) !== null ||
           record.target.closest(`.${HISTORY_CONTROLS_CLASS}`) !== null ||
           record.target.closest(`.${SAVED_INDICATOR_CLASS}`) !== null ||
+          record.target.closest(`.${WARNINGS_TOGGLE_CLASS}`) !== null ||
           record.target.closest(`.${SECTION_TAB_RAIL_CLASS}`) !== null),
     );
     if (onlyOverlay) return;
@@ -2035,6 +2127,7 @@ export function customizeTemplaticalEditor(
     }
     refreshSavedIndicator();
     renderHistoryControls();
+    renderWarningsToggle();
     schedule();
   });
   observer.observe(root, {
@@ -2278,6 +2371,7 @@ export function customizeTemplaticalEditor(
   document.addEventListener("keydown", onDocumentKeyDown, true);
   refreshSavedIndicator();
   renderHistoryControls();
+  renderWarningsToggle();
   schedule();
 
   return () => {
@@ -2295,6 +2389,8 @@ export function customizeTemplaticalEditor(
       controls.remove();
     for (const indicator of root.querySelectorAll(`.${SAVED_INDICATOR_CLASS}`))
       indicator.remove();
+    for (const toggle of root.querySelectorAll(`.${WARNINGS_TOGGLE_CLASS}`))
+      toggle.remove();
     for (const col of root.querySelectorAll<HTMLElement>(
       '[data-fm-custom-width="true"]',
     )) {

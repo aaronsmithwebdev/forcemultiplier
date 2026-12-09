@@ -27,14 +27,14 @@ const { chromium } = require("@playwright/test");
                 level: 2,
                 styles: { padding: { top: 12, right: 12, bottom: 12, left: 12 } },
               }),
-              createImageBlock({ src: svg, alt: 'Sample graphic', width: 300, align: 'center' }),
+              createImageBlock({ src: svg, alt: '', width: 300, align: 'center' }),
             ]],
           }),
           createSectionBlock({
             columns: '2',
             children: [
               [createParagraphBlock({ content: '<p>Left column</p>' })],
-              [createParagraphBlock({ content: '<p>Right column</p>' })],
+              [],
             ],
           }),
           createSectionBlock({
@@ -51,6 +51,7 @@ const { chromium } = require("@playwright/test");
         window.editor = await init({
           container: '#editor',
           changeDebounce: 250,
+          lint: {},
           templates: {
             load: async () => JSON.parse(JSON.stringify(stored)),
             create: false,
@@ -642,7 +643,82 @@ const { chromium } = require("@playwright/test");
       return text.includes("X") && !text.endsWith("X");
     });
 
+    // Verify block & accessibility warnings toggle sits beside dark mode toggle, defaults OFF (hiding all corner badges), and toggles them ON/OFF.
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const toggle = root.querySelector('[data-testid="fm-warnings-toggle"]');
+      const badges = root.querySelectorAll(
+        '.tpl-block > span[role="img"][title]',
+      );
+      return Boolean(toggle && badges.length >= 2);
+    });
+    const warningsDefault = await page.evaluate(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const toggle = root.querySelector('[data-testid="fm-warnings-toggle"]');
+      const darkMode = root.querySelector(".tpl-dark-mode-toggle");
+      const badges = Array.from(
+        root.querySelectorAll('.tpl-block > span[role="img"][title]'),
+      );
+      return {
+        afterDarkMode: darkMode?.nextElementSibling === toggle,
+        pressed: toggle?.getAttribute("aria-pressed"),
+        badgeCount: badges.length,
+        allHidden: badges.every(
+          (badge) => getComputedStyle(badge).display === "none",
+        ),
+      };
+    });
+    assert.equal(warningsDefault.afterDarkMode, true);
+    assert.equal(warningsDefault.pressed, "false");
+    assert.ok(warningsDefault.badgeCount >= 2);
+    assert.equal(warningsDefault.allHidden, true);
+
+    await page.evaluate(() => {
+      document
+        .querySelector("#editor")
+        .shadowRoot.querySelector('[data-testid="fm-warnings-toggle"]')
+        .click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const toggle = root.querySelector('[data-testid="fm-warnings-toggle"]');
+      const badges = Array.from(
+        root.querySelectorAll('.tpl-block > span[role="img"][title]'),
+      );
+      return (
+        toggle?.getAttribute("aria-pressed") === "true" &&
+        badges.length >= 2 &&
+        badges.every((badge) => getComputedStyle(badge).display !== "none")
+      );
+    });
+
+    await page.evaluate(() => {
+      document
+        .querySelector("#editor")
+        .shadowRoot.querySelector('[data-testid="fm-warnings-toggle"]')
+        .click();
+    });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#editor").shadowRoot;
+      const toggle = root.querySelector('[data-testid="fm-warnings-toggle"]');
+      const badges = Array.from(
+        root.querySelectorAll('.tpl-block > span[role="img"][title]'),
+      );
+      return (
+        toggle?.getAttribute("aria-pressed") === "false" &&
+        badges.every((badge) => getComputedStyle(badge).display === "none")
+      );
+    });
+
     await page.evaluate(() => window.restore());
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector("#editor")
+          .shadowRoot.querySelector(".fm-warnings-toggle"),
+      ),
+      null,
+    );
     assert.equal(
       await page.evaluate(() =>
         document

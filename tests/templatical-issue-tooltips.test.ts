@@ -12,6 +12,7 @@ import {
   syncImageResizeHandles,
   syncSectionColumnResizers,
   syncSectionTabs,
+  syncWarningsToggle,
   withUpdatedImageBlock,
 } from "../components/templatical-editor";
 import {
@@ -853,4 +854,107 @@ test("computeCaretTextAnchor and resolveCaretTextAnchor map static text blocks t
   });
   assert.equal(resolvedEmpty.node, emptyP);
   assert.equal(resolvedEmpty.offset, 0);
+});
+
+test("syncWarningsToggle inserts next to dark mode toggle idempotently and defaults off", () => {
+  type FakeEl = {
+    tagName: string;
+    className: string;
+    type?: string;
+    title?: string;
+    innerHTML: string;
+    attrs: Record<string, string>;
+    children: FakeEl[];
+    nextSibling: FakeEl | null;
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    appendChild(child: FakeEl): FakeEl;
+    insertBefore(child: FakeEl, ref: FakeEl | null): FakeEl;
+    querySelector(selector: string): FakeEl | null;
+  };
+
+  const linkSiblings = (parent: FakeEl) => {
+    for (let i = 0; i < parent.children.length; i++) {
+      parent.children[i].nextSibling = parent.children[i + 1] ?? null;
+    }
+  };
+
+  const makeEl = (tagName: string, className = ""): FakeEl => ({
+    tagName,
+    className,
+    innerHTML: "",
+    attrs: {},
+    children: [],
+    nextSibling: null,
+    setAttribute(name, value) {
+      this.attrs[name] = value;
+    },
+    getAttribute(name) {
+      return name in this.attrs ? this.attrs[name] : null;
+    },
+    appendChild(child) {
+      this.children.push(child);
+      linkSiblings(this);
+      return child;
+    },
+    insertBefore(child, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child);
+      else this.children.push(child);
+      linkSiblings(this);
+      return child;
+    },
+    querySelector(selector) {
+      if (selector === ":scope > .fm-warnings-toggle") {
+        return (
+          this.children.find((c) => c.className === "fm-warnings-toggle") ??
+          null
+        );
+      }
+      if (selector === ":scope > .tpl-dark-mode-toggle") {
+        return (
+          this.children.find((c) => c.className === "tpl-dark-mode-toggle") ??
+          null
+        );
+      }
+      return null;
+    },
+  });
+
+  const headerCenter = makeEl("div", "tpl-header-center");
+  const viewportToggle = makeEl("div", "tpl-viewport-toggle");
+  const darkModeToggle = makeEl("button", "tpl-dark-mode-toggle");
+  const previewToggle = makeEl("button", "tpl-preview-toggle");
+  headerCenter.appendChild(viewportToggle);
+  headerCenter.appendChild(darkModeToggle);
+  headerCenter.appendChild(previewToggle);
+
+  const fakeRoot = {
+    querySelector(selector: string) {
+      assert.equal(selector, ".tpl-header-center");
+      return headerCenter;
+    },
+  } as unknown as ParentNode;
+  const fakeDoc = {
+    createElement: (tag: string) => makeEl(tag),
+  } as unknown as Document;
+
+  syncWarningsToggle(fakeRoot, false, fakeDoc);
+  syncWarningsToggle(fakeRoot, false, fakeDoc);
+
+  assert.equal(headerCenter.children.length, 4);
+  const toggle = headerCenter.children[2];
+  assert.equal(toggle.tagName, "button");
+  assert.equal(toggle.type, "button");
+  assert.equal(toggle.className, "fm-warnings-toggle");
+  assert.equal(toggle.getAttribute("data-testid"), "fm-warnings-toggle");
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.match(toggle.getAttribute("aria-label") ?? "", /^Show /);
+  assert.equal(headerCenter.children[1], darkModeToggle);
+  assert.equal(headerCenter.children[3], previewToggle);
+
+  syncWarningsToggle(fakeRoot, true, fakeDoc);
+  assert.equal(headerCenter.children.length, 4);
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.match(toggle.getAttribute("aria-label") ?? "", /^Hide /);
 });
