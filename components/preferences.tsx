@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { templateMediaProvider } from "./template-media";
 import { api, Button, Heading, Loading, Notice } from "./common";
+import { PreferenceSalesforceSync } from "./preference-salesforce-sync";
 
 type Category = {
   id: string;
@@ -336,6 +337,10 @@ export function Preferences() {
           )}
         </div>
       </form>
+      <PreferenceSalesforceSync
+        categories={state.categories}
+        onSyncComplete={() => load(search)}
+      />
       <section className="card preference-card preference-individual">
         <div className="preference-card-heading">
           <h2>Individual preferences</h2>

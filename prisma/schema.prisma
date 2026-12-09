@@ -960,14 +960,81 @@ model PersonEmail {
 }
 
 model PreferenceCategory {
-  id          String               @id @default(cuid())
-  title       String
-  description String
-  imageUrl    String?
-  createdAt   DateTime             @default(now())
-  updatedAt   DateTime             @updatedAt
-  preferences CategoryPreference[]
+  id                String                       @id @default(cuid())
+  title             String
+  description       String
+  imageUrl          String?
+  createdAt         DateTime                     @default(now())
+  updatedAt         DateTime                     @updatedAt
+  preferences       CategoryPreference[]
+  salesforceMapping PreferenceSalesforceMapping?
 
+  @@schema("forcemultiplier")
+}
+
+model SalesforcePreferenceSync {
+  id              String    @id @default("salesforce")
+  enabled         Boolean   @default(false)
+  orgId           String?
+  leaseUntil      DateTime?
+  lastRunAt       DateTime?
+  lastCompletedAt DateTime?
+  error           String?
+  updatedAt       DateTime  @updatedAt
+
+  @@schema("forcemultiplier")
+}
+
+model PreferenceSalesforceMapping {
+  id                  String             @id @default(cuid())
+  categoryId          String             @unique
+  category            PreferenceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  orgId               String
+  objectName          String
+  contactField        String?
+  contactRelationship String?
+  matchField          String?
+  matchValue          String?
+  fieldName           String
+  fieldType           String
+  optedInValue        String
+  optedOutValue       String
+  version             Int                @default(1)
+  cursor              DateTime?
+  scanCursor          String?
+  scanUntil           DateTime?
+  lastScannedAt       DateTime?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@index([orgId, objectName])
+  @@schema("forcemultiplier")
+}
+
+model PreferenceSyncEvent {
+  id                  String    @id @default(cuid())
+  dedupeKey           String    @unique
+  orgId               String
+  mappingId           String
+  mappingVersion      Int       @default(1)
+  categoryId          String
+  email               String?
+  optedIn             Boolean
+  direction           String
+  source              String
+  sourceUpdatedAt     DateTime
+  salesforceContactId String?
+  salesforceRecordId  String?
+  status              String    @default("queued")
+  attempts            Int       @default(0)
+  availableAt         DateTime  @default(now())
+  error               String?
+  recordedAt          DateTime  @default(now())
+  processedAt         DateTime?
+
+  @@index([orgId, direction, status, availableAt])
+  @@index([orgId, categoryId, email, recordedAt])
+  @@index([orgId, recordedAt])
   @@schema("forcemultiplier")
 }
 

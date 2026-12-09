@@ -28,6 +28,16 @@ import {
   subscriberPreferences,
 } from "@/lib/preferences";
 import {
+  deletePreferenceMapping,
+  preferenceSyncObjectFields,
+  preferenceSyncObjects,
+  preferenceSyncState,
+  retrySalesforcePreferenceEvents,
+  runSalesforcePreferenceSync,
+  savePreferenceMapping,
+  setSalesforcePreferenceSync,
+} from "@/lib/preference-sync";
+import {
   defaultTimeZone,
   scheduledLocalTime,
   timeZones,
@@ -324,6 +334,15 @@ async function handle(
         throw new AppError("Cron authorization failed.", 401);
       return json(await runSalesforceSuppressionSync());
     }
+    if (key === "cron/preferences" && method === "GET") {
+      const secret = process.env.CRON_SECRET;
+      if (
+        !secret ||
+        request.headers.get("authorization") !== `Bearer ${secret}`
+      )
+        throw new AppError("Cron authorization failed.", 401);
+      return json(await runSalesforcePreferenceSync());
+    }
     if (key === "cron/campaign-sends" && method === "GET") {
       const secret = process.env.CRON_SECRET;
       if (
@@ -607,6 +626,58 @@ async function handle(
           user.id,
         ),
       );
+    }
+    if (key === "preferences/salesforce" && method === "GET")
+      return json(await preferenceSyncState());
+    if (key === "preferences/salesforce/objects" && method === "GET")
+      return json(await preferenceSyncObjects());
+    if (key === "preferences/salesforce/fields" && method === "GET") {
+      const objectName = z
+        .string()
+        .regex(/^[A-Za-z][A-Za-z0-9_]*$/)
+        .max(120)
+        .parse(params.get("object") ?? "Contact");
+      return json(await preferenceSyncObjectFields(objectName));
+    }
+    if (key === "preferences/salesforce/sync" && method === "PUT") {
+      const data = z
+        .object({ enabled: z.boolean() })
+        .parse(await body(request));
+      return json(await setSalesforcePreferenceSync(data.enabled));
+    }
+    if (key === "preferences/salesforce/sync/run" && method === "POST")
+      return json(await runSalesforcePreferenceSync());
+    if (key === "preferences/salesforce/sync/retry" && method === "POST")
+      return json(await retrySalesforcePreferenceEvents());
+    if (
+      p[0] === "preferences" &&
+      p[1] === "salesforce" &&
+      p[2] === "mappings" &&
+      p[3] &&
+      p.length === 4
+    ) {
+      const categoryId = templateId.parse(p[3]);
+      if (method === "PUT") {
+        const sfName = z
+          .string()
+          .trim()
+          .regex(/^[A-Za-z][A-Za-z0-9_]*$/)
+          .max(120);
+        const data = z
+          .object({
+            objectName: sfName,
+            contactField: sfName.nullable().optional(),
+            matchField: sfName.nullable().optional(),
+            matchValue: z.string().trim().max(255).nullable().optional(),
+            fieldName: sfName,
+            optedInValue: z.string().trim().min(1).max(255),
+            optedOutValue: z.string().trim().min(1).max(255),
+          })
+          .parse(await body(request));
+        return json(await savePreferenceMapping(categoryId, data));
+      }
+      if (method === "DELETE")
+        return json(await deletePreferenceMapping(categoryId));
     }
     if (key === "audience-imports" && method === "POST") {
       return json(
@@ -1409,8 +1480,10 @@ async function handle(
           },
         });
         await setUnsubscribeSync(false);
-        if (provider === "salesforce")
+        if (provider === "salesforce") {
           await setSalesforceSuppressionSync(false);
+          await setSalesforcePreferenceSync(false);
+        }
         return json({ ok: true });
       }
       if (p[2] === "test" && method === "POST")

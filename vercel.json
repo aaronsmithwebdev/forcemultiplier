@@ -32,6 +32,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/cron/preferences",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/campaign-sends",
       "schedule": "* * * * *"
     },

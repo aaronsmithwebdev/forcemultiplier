@@ -17,11 +17,18 @@ export type MetadataField = {
   relationshipName?: string | null;
   referenceTo?: string[];
   filterable?: boolean;
+  createable?: boolean;
+  updateable?: boolean;
+  nillable?: boolean;
+  restrictedPicklist?: boolean;
   picklistValues?: { label: string; value: string; active: boolean }[];
 };
 export type ObjectMetadata = {
   name: string;
   label: string;
+  queryable?: boolean;
+  createable?: boolean;
+  updateable?: boolean;
   fields: MetadataField[];
   childRelationships: {
     relationshipName: string | null;
