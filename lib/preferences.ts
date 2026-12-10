@@ -113,11 +113,13 @@ export async function subscriberPreferences(email: string) {
   };
 }
 
+export type PreferenceSource = "subscriber" | "staff" | "salesforce_staff";
+
 export async function setCategoryPreference(
   email: string,
   categoryId: string,
   optedIn: boolean,
-  source: "subscriber" | "staff",
+  source: PreferenceSource,
   actorId?: string,
 ) {
   return setCategoryPreferences(
@@ -131,7 +133,7 @@ export async function setCategoryPreference(
 export async function setCategoryPreferences(
   email: string,
   choices: { categoryId: string; optedIn: boolean }[],
-  source: "subscriber" | "staff",
+  source: PreferenceSource,
   actorId?: string,
 ) {
   await validatePreferenceCategories(

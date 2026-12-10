@@ -38,6 +38,14 @@ import {
   setSalesforcePreferenceSync,
 } from "@/lib/preference-sync";
 import {
+  getSalesforceContactCampaigns,
+  getSalesforceContactOverview,
+  getSalesforceContactPreferences,
+  requireSalesforceIntegrationAuth,
+  SALESFORCE_CONTACT_ID_RE,
+  updateSalesforceContactPreferences,
+} from "@/lib/salesforce-integration-api";
+import {
   defaultTimeZone,
   scheduledLocalTime,
   timeZones,
@@ -369,6 +377,82 @@ async function handle(
       )
         throw new AppError("Cron authorization failed.", 401);
       return json(await runFunraisinSyncStep());
+    }
+    if (
+      p[0] === "integrations" &&
+      p[1] === "salesforce" &&
+      p[2] === "contacts" &&
+      p[3]
+    ) {
+      await requireSalesforceIntegrationAuth(request);
+      const contactId = z
+        .string()
+        .regex(SALESFORCE_CONTACT_ID_RE, "Invalid Salesforce Contact ID.")
+        .parse(p[3]);
+      const queryEmail = params.get("email")?.trim().slice(0, 254) || undefined;
+      const parseLimit = () =>
+        z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(25)
+          .parse(params.get("limit") || "25");
+      const parseOffset = () =>
+        z.coerce
+          .number()
+          .int()
+          .min(0)
+          .max(100_000)
+          .default(0)
+          .parse(params.get("offset") || "0");
+      const includeBots =
+        params.get("includeBots") === "1" ||
+        params.get("includeBots") === "true";
+
+      if (p.length === 4 && method === "GET")
+        return json(
+          await getSalesforceContactOverview(contactId, {
+            email: queryEmail,
+            limit: parseLimit(),
+            offset: parseOffset(),
+            includeBots,
+          }),
+        );
+      if (p.length === 5 && p[4] === "campaigns" && method === "GET")
+        return json(
+          await getSalesforceContactCampaigns(contactId, {
+            email: queryEmail,
+            limit: parseLimit(),
+            offset: parseOffset(),
+            includeBots,
+          }),
+        );
+      if (p.length === 5 && p[4] === "preferences" && method === "GET")
+        return json(
+          await getSalesforceContactPreferences(contactId, {
+            email: queryEmail,
+          }),
+        );
+      if (p.length === 5 && p[4] === "preferences" && method === "PUT") {
+        const data = z
+          .object({
+            email: z.string().trim().max(254).nullable().optional(),
+            actor: z.string().trim().max(120).nullable().optional(),
+            choices: z
+              .array(
+                z.object({
+                  categoryId: z.string().min(1).max(100),
+                  optedIn: z.boolean(),
+                }),
+              )
+              .min(1)
+              .max(100),
+          })
+          .parse(await body(request));
+        return json(await updateSalesforceContactPreferences(contactId, data));
+      }
+      throw new AppError("Route not found.", 404);
     }
     if (method !== "GET") checkOrigin(request);
     if (key === "auth/login" && method === "POST") {
