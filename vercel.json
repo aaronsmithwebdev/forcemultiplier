@@ -29,7 +29,7 @@
     },
     {
       "path": "/api/cron/unsubscribes",
-      "schedule": "*/5 * * * *"
+      "schedule": "* * * * *"
     },
     {
       "path": "/api/cron/preferences",

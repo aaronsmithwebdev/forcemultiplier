@@ -15,6 +15,7 @@ import { AppError, publicError, transientError } from "./errors";
 import { renderCampaignHtml } from "./campaign-email";
 import { normalizeFooterContent } from "./email-footers";
 import { marketingConsentReadiness } from "./consent-readiness";
+import { runSalesforceSuppressionSync } from "./suppressions";
 import { startPull } from "./audiences";
 import {
   oneClickUnsubscribeUrl,
@@ -960,7 +961,8 @@ export async function startCampaignSend(
       ...includeRunIds,
       ...excludeRunIds,
     ]);
-    if (!consent.ready) throw new AppError(consent.reason!, 409);
+    if (!consent.ready && !consent.autoSyncable)
+      throw new AppError(consent.reason!, 409);
   }
   const mailgun = await mailgunStatus();
   const sendingDomain = resolveMailgunSendingDomain(
@@ -1237,31 +1239,66 @@ export async function campaignSendStep(id?: string) {
   if (!acquired.count)
     return db.campaignSend.findUnique({ where: { id: send.id } });
   const waitForConsent = async () => {
-    let reason: string | null;
-    try {
+    const check = async (): Promise<{
+      ok: boolean;
+      reason: string | null;
+      autoSyncable: boolean;
+    }> => {
       const consent = await marketingConsentReadiness([
         ...send.includeRunIds,
         ...send.excludeRunIds,
       ]);
-      if (!consent.ready) reason = consent.reason;
-      else if (send.status === "waiting" && send.scheduledAt) {
+      if (!consent.ready)
+        return {
+          ok: false,
+          reason: consent.reason,
+          autoSyncable: consent.autoSyncable,
+        };
+      if (send.status === "waiting" && send.scheduledAt) {
         const sync = await db.salesforceSuppressionSync.findUnique({
           where: { id: "salesforce" },
           select: { cursor: true },
         });
-        if (sync?.cursor && sync.cursor >= send.scheduledAt) return false;
-        reason =
-          "Waiting for a completed Salesforce opt-out scan covering the planned send time.";
-      } else return false;
+        if (sync?.cursor && sync.cursor >= send.scheduledAt)
+          return { ok: true, reason: null, autoSyncable: false };
+        return {
+          ok: false,
+          reason:
+            "Waiting for a completed Salesforce opt-out scan covering the planned send time.",
+          autoSyncable: true,
+        };
+      }
+      return { ok: true, reason: null, autoSyncable: false };
+    };
+
+    let reason: string | null = null;
+    let syncing = false;
+    try {
+      let state = await check();
+      if (state.ok) return false;
+      if (state.autoSyncable) {
+        syncing = true;
+        // Automatically advance the Salesforce opt-out sync so users never have to leave the campaign.
+        try {
+          await runSalesforceSuppressionSync();
+        } catch {
+          // Leave the sync's own error/lease handling intact and re-check below.
+        }
+        state = await check();
+        if (state.ok) return false;
+      }
+      reason = state.reason;
     } catch (error) {
       reason = publicError(error).error;
     }
     await db.campaignSend.updateMany({
       where: { id: send.id, leaseUntil: lease },
       data: {
-        error: `Waiting for consent checks: ${reason} Sending resumes automatically when these checks pass.`,
-        // Retain the current stage and let other campaigns run while this waits.
-        leaseUntil: new Date(Date.now() + 60_000),
+        error: syncing
+          ? "Syncing latest Salesforce opt-outs before sending. Sending resumes automatically when complete."
+          : `Waiting for consent checks: ${reason} Sending resumes automatically when these checks pass.`,
+        // Retry quickly when actively syncing opt-outs; back off longer on hard waits.
+        leaseUntil: new Date(Date.now() + (syncing ? 10_000 : 60_000)),
       },
     });
     return true;

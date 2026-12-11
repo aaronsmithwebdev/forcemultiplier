@@ -34,6 +34,7 @@ export async function marketingConsentReadiness(runIds?: string[]) {
   const now = Date.now();
   const webhookKey = process.env.MAILGUN_WEBHOOK_SIGNING_KEY?.trim() ?? "";
   let reason: string | null = null;
+  let autoSyncable = false;
   if (!account?.tokens || !account.externalId)
     reason = "Connect Salesforce to verify marketing consent.";
   else if (!sync?.enabled || sync.orgId !== account.externalId)
@@ -47,18 +48,6 @@ export async function marketingConsentReadiness(runIds?: string[]) {
   else if (!sync.baselineConfirmedAt)
     reason =
       "Confirm the historical unsubscribe baseline and webhook test in Suppressions.";
-  else if (!sync.cursor || !sync.lastCompletedAt)
-    reason =
-      "Wait for the first complete Salesforce opt-out scan in Suppressions.";
-  else if (sync.error)
-    reason =
-      "Resolve the Salesforce opt-out sync error in Suppressions before sending.";
-  else if (
-    sync.cursor.getTime() > now ||
-    now - sync.cursor.getTime() > MAX_CONSENT_AGE_MS
-  )
-    reason =
-      "Salesforce consent is more than 15 minutes behind or its clock is invalid. Run opt-out sync in Suppressions; the audience does not need refreshing.";
   else if (
     runIds &&
     (!ids.length ||
@@ -72,9 +61,25 @@ export async function marketingConsentReadiness(runIds?: string[]) {
   )
     reason =
       "Selected snapshots must belong to the verified Salesforce org. Other sources need their own consent integration before marketing sends.";
+  else if (sync.error)
+    reason =
+      "Resolve the Salesforce opt-out sync error in Suppressions before sending.";
+  else if (!sync.cursor || !sync.lastCompletedAt) {
+    reason =
+      "Wait for the first complete Salesforce opt-out scan in Suppressions.";
+    autoSyncable = true;
+  } else if (sync.cursor.getTime() > now) {
+    reason =
+      "Salesforce consent is more than 15 minutes behind or its clock is invalid. Run opt-out sync in Suppressions; the audience does not need refreshing.";
+  } else if (now - sync.cursor.getTime() > MAX_CONSENT_AGE_MS) {
+    reason =
+      "Salesforce consent is more than 15 minutes behind or its clock is invalid. Run opt-out sync in Suppressions; the audience does not need refreshing.";
+    autoSyncable = true;
+  }
 
   return {
     ready: reason === null,
+    autoSyncable,
     reason,
     verifiedThrough: sync?.cursor ?? null,
     baselineConfirmedAt: sync?.baselineConfirmedAt ?? null,

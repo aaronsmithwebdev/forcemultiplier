@@ -292,16 +292,52 @@ test("scheduled audience refresh waits until three hours before sending", async 
 });
 
 for (const stage of ["pending", "sending"]) {
-  test(`${stage} campaign waits without provider work and retains its stage when consent is stale`, async (t) => {
+  test(`${stage} campaign auto-syncs stale consent and holds safely while sync is busy`, async (t) => {
     const { sync } = setup(t);
     sync.cursor = new Date(now - 16 * 60000);
+    mock(t, db.salesforceSuppressionSync, "updateMany", async () => ({
+      count: 0,
+    }));
     const send = sending(t, stage);
     await campaignSendStep(send.id);
     assert.equal(send.status, stage);
-    assert.match(send.error!, /Waiting for consent checks:.*15 minutes/);
-    assert.equal((send.leaseUntil as unknown as Date).getTime(), now + 60000);
+    assert.match(send.error!, /Syncing latest Salesforce opt-outs/);
+    assert.equal((send.leaseUntil as unknown as Date).getTime(), now + 10000);
   });
 }
+
+test("stale opt-out cursor still lets staff start a marketing campaign without visiting Suppressions", async (t) => {
+  const { sync } = setup(t);
+  sync.cursor = new Date(now - 30 * 60000);
+  mock(t, db.campaign, "findUnique", async () => ({
+    id: "campaign-1",
+    send: null,
+    audienceIds: ["audience-1"],
+    exclusionAudienceIds: [],
+    subject: "Test",
+    fromName: "Test",
+    fromEmail: "test@example.org",
+    replyToEmail: "reply@example.org",
+    content,
+    footer: { name: "Footer", content },
+    serviceNotice: false,
+    preferenceCategoryId: "",
+    preferenceExclusionIds: [],
+    manualExclusions: [],
+    exclusionRules: { conjunction: "AND", items: [] },
+  }));
+  mock(t, db.audience, "findMany", async () => [
+    { id: "audience-1", exclusionAudienceIds: [], runs: [{ id: "run-1" }] },
+  ]);
+  mock(t, globalThis, "fetch", async () => mailgunDomainsResponse());
+  let created: any;
+  mock(t, db.campaignSend, "create", async ({ data }: any) => {
+    created = data;
+    return data;
+  });
+  await startCampaignSend("campaign-1", "user-1");
+  assert.equal(created.status, "refreshing");
+});
 
 test("scheduled campaign waits locally, checks consent, then transitions to sending and dispatches via Mailgun", async (t) => {
   setup(t);
@@ -426,11 +462,14 @@ test("transient Mailgun 429 rate limits retry automatically instead of stranding
 
 test("scheduled sending waits for an opt-out scan that covers the planned time", async (t) => {
   const { sync } = setup(t);
+  mock(t, db.salesforceSuppressionSync, "updateMany", async () => ({
+    count: 0,
+  }));
   const send = sending(t, "waiting");
   send.scheduledAt = new Date(now - 60_000);
   await campaignSendStep(send.id);
   assert.equal(send.status, "waiting");
-  assert.match(send.error!, /scan covering the planned send time/);
+  assert.match(send.error!, /Syncing latest Salesforce opt-outs/);
   sync.cursor = new Date(now);
   await campaignSendStep(send.id);
   assert.equal(send.status, "sending");

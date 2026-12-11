@@ -533,10 +533,14 @@ export function CampaignRecipients({ id }: { id: string }) {
                           : sendState.status === "failed"
                             ? "Send stopped safely"
                             : sendState.error?.startsWith(
-                                  "Waiting for consent checks:",
+                                  "Syncing latest Salesforce opt-outs",
                                 )
-                              ? "Waiting for consent checks"
-                              : "Preparing and sending…"}
+                              ? "Syncing latest Salesforce opt-outs…"
+                              : sendState.error?.startsWith(
+                                    "Waiting for consent checks:",
+                                  )
+                                ? "Waiting for consent checks"
+                                : "Preparing and sending…"}
             </strong>
             <p>
               {sendState.status === "sent"
