@@ -55,15 +55,17 @@ type State = {
 const direction = (value: string) =>
   value === "salesforce_to_forcemultiplier"
     ? "Salesforce → MitoNews"
-    : value === "mailgun_to_forcemultiplier"
-      ? "Mailgun → MitoNews"
-      : value === "resend_to_forcemultiplier"
-        ? "Resend → MitoNews"
-        : value === "subscriber_to_forcemultiplier"
-          ? "Subscriber → MitoNews"
-          : value === "forcemultiplier_to_salesforce"
-            ? "MitoNews → Salesforce"
-            : "CSV → MitoNews";
+    : value === "salesforce_resubscribe"
+      ? "Salesforce resubscribe"
+      : value === "mailgun_to_forcemultiplier"
+        ? "Mailgun → MitoNews"
+        : value === "resend_to_forcemultiplier"
+          ? "Resend → MitoNews"
+          : value === "subscriber_to_forcemultiplier"
+            ? "Subscriber → MitoNews"
+            : value === "forcemultiplier_to_salesforce"
+              ? "MitoNews → Salesforce"
+              : "CSV → MitoNews";
 
 const originatingEmail = (event: Event) =>
   event.subject ||

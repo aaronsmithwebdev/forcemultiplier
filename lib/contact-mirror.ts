@@ -24,10 +24,12 @@ import {
 } from "./query-builder";
 import { describe } from "./salesforce";
 import { sfId, validateQuery } from "./soql";
+import { reconcileSalesforceOptIns } from "./suppressions";
 
 const SYNC_ID = "salesforce";
 const DAY = 86_400_000;
 const MINUTE = 60_000;
+const SYNC_INTERVAL = 5 * MINUTE;
 const LEASE = 90_000;
 // ponytail: Bulk delete days above this limit require a full rebuild; add adaptive time windows if this occurs.
 const MAX_DELETIONS = 2000;
@@ -852,11 +854,25 @@ async function saveContactPage(
           AND "deletedAt" IS NULL AND "systemModstamp" <= ${boundary}
       `;
     await tx.$executeRaw(Prisma.sql`
-      UPDATE "forcemultiplier"."Person" p SET unavailable = true
+      UPDATE "forcemultiplier"."Person" p SET unavailable = true, email = NULL, "optedOut" = false
       FROM "forcemultiplier"."ContactMirror" c
-      WHERE p."orgId" = ${sync.orgId} AND c."orgId"=p."orgId" AND c."salesforceId"=p."salesforceId" AND c."deletedAt" IS NOT NULL
+      WHERE p."orgId" = ${sync.orgId} AND c."orgId"=p."orgId" AND c."salesforceId"=p."salesforceId"
+        AND c."deletedAt" IS NOT NULL
+        AND (NOT p.unavailable OR p.email IS NOT NULL OR p."optedOut")
     `);
   });
+  if (sync.phase === "changes") {
+    const optedInEmails = rows.flatMap((row) =>
+      !row.optedOut && row.normalizedEmail ? [row.normalizedEmail] : [],
+    );
+    if (optedInEmails.length)
+      await reconcileSalesforceOptIns(optedInEmails, sync.orgId!).catch(
+        (error) =>
+          console.warn("Contact mirror opt-in reconciliation failed", {
+            error: publicError(error).error,
+          }),
+      );
+  }
   if (deferred.length)
     console.warn(
       "Contact mirror deferred Contacts updated after the scan boundary",
@@ -1029,7 +1045,7 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
         : "Deletion batch exceeds limit",
     );
   const waiting = minute(through) <= start;
-  const nextCheckAt = new Date(Date.now() + 15 * MINUTE);
+  const nextCheckAt = new Date(Date.now() + SYNC_INTERVAL);
   const rows = page.deletedRecords.map(
     (record: { id: unknown; deletedDate: unknown }) => {
       const deletedAt = new Date(String(record.deletedDate ?? ""));
@@ -1047,6 +1063,7 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
       return { id: record.id as string, deletedAt };
     },
   );
+  const deletedEmails: string[] = [];
   await db.$transaction(async (tx) => {
     const done = through >= minute(sync.scanUntil!);
     const owner = await tx.contactMirrorSync.updateMany({
@@ -1070,7 +1087,10 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
               deletedThrough: through,
               scanUntil: null,
               lastCompletedAt: new Date(),
-              dueAt: new Date(Date.now() + DAY),
+              dueAt:
+                Date.now() - through.getTime() > SYNC_INTERVAL
+                  ? new Date()
+                  : new Date(Date.now() + SYNC_INTERVAL),
               leaseUntil: null,
             }
           : {
@@ -1086,16 +1106,22 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
         409,
       );
     for (let offset = 0; offset < rows.length; offset += 200) {
+      const batch = rows.slice(offset, offset + 200);
+      const priorEmails = await tx.$queryRaw<{ email: string }[]>(Prisma.sql`
+        SELECT DISTINCT p.email FROM "forcemultiplier"."Person" p
+        WHERE p."orgId"=${sync.orgId}
+          AND p."salesforceId" IN (${Prisma.join(batch.map((r: { id: string }) => r.id))})
+          AND p.email IS NOT NULL
+      `);
+      deletedEmails.push(...priorEmails.map((row) => row.email));
       const values = Prisma.join(
-        rows
-          .slice(offset, offset + 200)
-          .map(
-            (r: { id: string; deletedAt: Date }) =>
-              Prisma.sql`(${r.id}, ${r.deletedAt})`,
-          ),
+        batch.map(
+          (r: { id: string; deletedAt: Date }) =>
+            Prisma.sql`(${r.id}, ${r.deletedAt})`,
+        ),
       );
       await tx.$executeRaw(Prisma.sql`
-        UPDATE "forcemultiplier"."Person" p SET unavailable = true FROM (VALUES ${values}) AS d(id, "deletedAt")
+        UPDATE "forcemultiplier"."Person" p SET unavailable = true, email = NULL, "optedOut" = false FROM (VALUES ${values}) AS d(id, "deletedAt")
         WHERE p."orgId"=${sync.orgId} AND p."salesforceId"=d.id
       `);
       await tx.$executeRaw(Prisma.sql`
@@ -1110,6 +1136,12 @@ async function saveDeletedWindow(sync: ContactMirrorSync, lease: Date) {
       `);
     }
   });
+  if (deletedEmails.length)
+    await reconcileSalesforceOptIns(deletedEmails, sync.orgId!).catch((error) =>
+      console.warn("Contact mirror deletion opt-in reconciliation failed", {
+        error: publicError(error).error,
+      }),
+    );
   if (waiting) {
     if (sync.phase !== "waiting_deletions")
       console.info("Contact mirror waiting for Salesforce deletion coverage", {
@@ -1326,7 +1358,17 @@ export async function runContactMirrorStep() {
     where: {
       id: SYNC_ID,
       enabled: true,
-      dueAt: { lte: new Date() },
+      AND: [
+        {
+          OR: [
+            { dueAt: { lte: new Date() } },
+            {
+              phase: "idle",
+              dueAt: { gt: new Date(Date.now() + SYNC_INTERVAL) },
+            },
+          ],
+        },
+      ],
       OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
     },
     data: { leaseUntil: lease },

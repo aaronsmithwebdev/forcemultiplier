@@ -214,6 +214,14 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   assert.ok(
     writes.some((sql) => sqlText(sql).includes('"normalizedEmail" = NULL')),
   );
+  assert.ok(
+    writes.some((sql) =>
+      sqlText(sql).includes(
+        'UPDATE "forcemultiplier"."Person" p SET unavailable = true, email = NULL, "optedOut" = false',
+      ),
+    ),
+  );
+  assert.ok(sync.dueAt.getTime() <= clock + 5 * 60_000);
   assert.ok(writes.some((sql) => sqlText(sql).includes('"extraFields" =')));
   const status = await contactMirrorState();
   assert.equal(status.phase, "idle");

@@ -4,9 +4,12 @@ import test from "node:test";
 import { db } from "../lib/db";
 import {
   importSuppressions,
+  reconcileSalesforceOptIns,
   salesforceMatches,
+  salesforceOptInQuery,
   salesforceOptOutQuery,
   salesforceOptOutRows,
+  shouldClearSalesforceSuppression,
   runSalesforceSuppressionSync,
 } from "../lib/suppressions";
 import { receiveMailgunWebhook } from "../lib/mailgun-webhooks";
@@ -467,4 +470,274 @@ test("expired Salesforce query locator recovers from latest recorded SystemModst
   assert.equal(sync.scanCursor, null);
   assert.deepEqual(sync.cursor, boundary);
   assert.ok(sync.lastCompletedAt instanceof Date);
+});
+
+test("shouldClearSalesforceSuppression enforces Salesforce, duplicate, delivery-block, and outbound-race guards", () => {
+  const base = {
+    email: "aaron@webroi.com.au",
+    revision: 1,
+    kind: "global_unsubscribe",
+    source: "salesforce",
+    sourceRef: "0032t000002ehiVAAQ",
+    occurredAt: new Date("2026-12-01T01:05:53.000Z"),
+    createdAt: new Date("2026-12-02T06:45:51.000Z"),
+    writtenAt: null,
+    pendingOutbound: false,
+    latestExternalOptOutAt: null,
+  };
+
+  // Salesforce-sourced opt-out clears once all live Contacts are opted in.
+  const cleared = shouldClearSalesforceSuppression(base, [
+    {
+      Id: "0032t000002ehiVAAQ",
+      Email: "aaron@webroi.com.au",
+      HasOptedOutOfEmail: false,
+      SystemModstamp: "2026-12-11T06:48:56.000Z",
+    },
+    {
+      Id: "0039q0000023Ib8AAE",
+      Email: "aaron@webroi.com.au",
+      HasOptedOutOfEmail: false,
+      SystemModstamp: "2026-12-11T06:51:27.000Z",
+    },
+  ]);
+  assert.equal(cleared.clear, true);
+  if (cleared.clear) {
+    assert.equal(cleared.latestContactId, "0039q0000023Ib8AAE");
+    assert.deepEqual(cleared.maxModstamp, new Date("2026-12-11T06:51:27.000Z"));
+  }
+
+  // Never clear when any live duplicate Contact is still opted out.
+  assert.equal(
+    shouldClearSalesforceSuppression(base, [
+      {
+        Id: "0032t000002ehiVAAQ",
+        Email: "aaron@webroi.com.au",
+        HasOptedOutOfEmail: false,
+        SystemModstamp: "2026-12-11T06:48:56.000Z",
+      },
+      {
+        Id: "0039q0000023Ib8AAE",
+        Email: "aaron@webroi.com.au",
+        HasOptedOutOfEmail: true,
+        SystemModstamp: "2026-12-04T16:43:42.000Z",
+      },
+    ]).clear,
+    false,
+  );
+
+  // Never clear hard bounces or spam complaints.
+  assert.equal(
+    shouldClearSalesforceSuppression({ ...base, kind: "hard_bounce" }, [
+      {
+        Id: "0032t000002ehiVAAQ",
+        Email: "aaron@webroi.com.au",
+        HasOptedOutOfEmail: false,
+        SystemModstamp: "2026-12-11T06:48:56.000Z",
+      },
+    ]).clear,
+    false,
+  );
+  assert.equal(
+    shouldClearSalesforceSuppression({ ...base, kind: "complaint" }, [
+      {
+        Id: "0032t000002ehiVAAQ",
+        Email: "aaron@webroi.com.au",
+        HasOptedOutOfEmail: false,
+        SystemModstamp: "2026-12-11T06:48:56.000Z",
+      },
+    ]).clear,
+    false,
+  );
+
+  // Non-Salesforce unsubscribe cannot clear before outbound writeback finishes (race guard).
+  assert.equal(
+    shouldClearSalesforceSuppression(
+      {
+        ...base,
+        source: "one_click_unsubscribe",
+        writtenAt: null,
+        pendingOutbound: true,
+        latestExternalOptOutAt: new Date("2026-12-10T10:00:00.000Z"),
+      },
+      [
+        {
+          Id: "0032t000002ehiVAAQ",
+          Email: "aaron@webroi.com.au",
+          HasOptedOutOfEmail: false,
+          SystemModstamp: "2026-12-10T10:00:30.000Z",
+        },
+      ],
+    ).clear,
+    false,
+  );
+
+  // Non-Salesforce unsubscribe CAN clear after outbound writeback completed and SF was later updated.
+  assert.equal(
+    shouldClearSalesforceSuppression(
+      {
+        ...base,
+        source: "one_click_unsubscribe",
+        writtenAt: new Date("2026-12-10T10:01:00.000Z"),
+        pendingOutbound: false,
+        latestExternalOptOutAt: new Date("2026-12-10T10:00:00.000Z"),
+      },
+      [
+        {
+          Id: "0032t000002ehiVAAQ",
+          Email: "aaron@webroi.com.au",
+          HasOptedOutOfEmail: false,
+          SystemModstamp: "2026-12-11T06:48:56.000Z",
+        },
+      ],
+    ).clear,
+    true,
+  );
+});
+
+test("incremental opt-out sync detects Salesforce re-opt-ins and clears stale Salesforce suppressions", async (t) => {
+  const key = process.env.APP_ENCRYPTION_KEY;
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+  t.after(() => {
+    if (key === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = key;
+  });
+
+  const previousCursor = new Date("2026-12-11T06:00:00.000Z");
+  const sync: any = {
+    id: "salesforce",
+    enabled: true,
+    orgId: "org-1",
+    cursor: previousCursor,
+    scanCursor: null,
+    scanUntil: null,
+    leaseUntil: null,
+    lastCompletedAt: previousCursor,
+    error: null,
+  };
+  mockMethod(t, db.connection, "findUnique", async () => ({
+    externalId: "org-1",
+    instanceUrl: "https://org.my.salesforce.com",
+    tokens: encrypt(
+      JSON.stringify({ accessToken: "test", refreshToken: "test" }),
+    ),
+    expiresAt: new Date(Date.now() + 3600000),
+  }));
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "findUniqueOrThrow",
+    async () => ({ ...sync }),
+  );
+  mockMethod(t, db.salesforceSuppressionSync, "findUnique", async () => ({
+    ...sync,
+  }));
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "updateMany",
+    async ({ data }: any) => {
+      Object.assign(sync, data);
+      return { count: 1 };
+    },
+  );
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "update",
+    async ({ data }: any) => {
+      Object.assign(sync, data);
+      return sync;
+    },
+  );
+  const deletedSuppressions: any[] = [];
+  const auditEvents: any[] = [];
+  const personUpdates: any[] = [];
+  mockMethod(t, db.suppression, "createMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppression, "updateMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppression, "deleteMany", async ({ where }: any) => {
+    deletedSuppressions.push(where);
+    return { count: 1 };
+  });
+  mockMethod(t, db.suppressionEvent, "createMany", async ({ data }: any) => {
+    auditEvents.push(...data);
+    return { count: data.length };
+  });
+  mockMethod(t, db.suppressionEvent, "updateMany", async () => ({ count: 0 }));
+  mockMethod(t, db.suppressionEvent, "findMany", async () => []);
+  mockMethod(t, db, "$executeRaw", async (sql: any) => {
+    personUpdates.push(sql);
+    return 1;
+  });
+  mockMethod(t, db, "$queryRaw", async (sql: any) => {
+    const text = sql.strings.join("");
+    if (text.includes('AS "latestExternalOptOutAt"'))
+      return [
+        {
+          email: "aaron@webroi.com.au",
+          revision: 1,
+          kind: "global_unsubscribe",
+          source: "salesforce",
+          sourceRef: "0032t000002ehiVAAQ",
+          occurredAt: new Date("2026-12-01T01:05:53.000Z"),
+          createdAt: new Date("2026-12-02T06:45:51.000Z"),
+          writtenAt: null,
+          pendingOutbound: false,
+          latestExternalOptOutAt: null,
+        },
+      ];
+    return [];
+  });
+  mockMethod(t, db, "$transaction", async (operation: any) =>
+    typeof operation === "function" ? operation(db) : Promise.all(operation),
+  );
+  mockMethod(t, globalThis, "fetch", async (url: string) => {
+    const query = new URL(url).searchParams.get("q") || "";
+    if (query.includes("HasOptedOutOfEmail = false"))
+      return Response.json({
+        done: true,
+        records: [
+          {
+            Id: "0032t000002ehiVAAQ",
+            Email: "aaron@webroi.com.au",
+            HasOptedOutOfEmail: false,
+            SystemModstamp: "2026-12-11T06:48:56.000Z",
+          },
+        ],
+      });
+    if (query.includes("WHERE Email IN"))
+      return Response.json({
+        done: true,
+        records: [
+          {
+            Id: "0032t000002ehiVAAQ",
+            Email: "aaron@webroi.com.au",
+            HasOptedOutOfEmail: false,
+            SystemModstamp: "2026-12-11T06:48:56.000Z",
+          },
+        ],
+      });
+    return Response.json({ done: true, records: [] });
+  });
+
+  assert.match(
+    salesforceOptInQuery(previousCursor, new Date("2026-12-11T07:00:00.000Z")),
+    /HasOptedOutOfEmail = false/,
+  );
+  assert.deepEqual(await runSalesforceSuppressionSync(), { ran: true });
+  assert.equal(personUpdates.length, 1);
+  assert.deepEqual(deletedSuppressions, [
+    {
+      email: "aaron@webroi.com.au",
+      revision: 1,
+      kind: { in: ["global_unsubscribe", "marketing_unsubscribe"] },
+    },
+  ]);
+  assert.equal(auditEvents.length, 1);
+  assert.equal(auditEvents[0].direction, "salesforce_resubscribe");
+  assert.equal(auditEvents[0].status, "cleared");
+  assert.equal(auditEvents[0].email, "aaron@webroi.com.au");
+  assert.deepEqual(await reconcileSalesforceOptIns([], "org-1"), {
+    cleared: 0,
+  });
 });

@@ -92,7 +92,7 @@ async function assertLocalConsent(
     tx.suppressionEvent.findFirst({
       where: {
         email: job.email,
-        direction: { not: outbound },
+        direction: { notIn: [outbound, "salesforce_resubscribe"] },
         OR: [
           { recordedAt: { gte: job.createdAt } },
           { occurredAt: { gte: job.consentAt } },

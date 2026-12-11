@@ -6,10 +6,20 @@ import { connection, providerRequest, SF_VERSION } from "./providers";
 import { hash } from "./security";
 import { quote, sfId } from "./soql";
 import { marketingConsentReadiness } from "./consent-readiness";
+import {
+  deleteMailgunUnsubscribe,
+  mailgunStatus,
+  marketingDomainsFrom,
+} from "./mailgun";
 
 const SYNC_ID = "salesforce";
 const TO_FORCE_MULTIPLIER = "salesforce_to_forcemultiplier";
 const TO_SALESFORCE = "forcemultiplier_to_salesforce";
+const SALESFORCE_RESUBSCRIBE = "salesforce_resubscribe";
+const MARKETING_SUPPRESSION_KINDS = [
+  "global_unsubscribe",
+  "marketing_unsubscribe",
+];
 
 type SyncCursor = {
   cursor: Date | null;
@@ -393,7 +403,7 @@ async function scanSalesforceOptOuts(
 
     if (page.done) {
       sync = { cursor: boundary, scanCursor: null, scanUntil: null };
-      break;
+      return { done: true, cursor: boundary };
     }
     sync = {
       ...sync,
@@ -401,6 +411,264 @@ async function scanSalesforceOptOuts(
       scanUntil: boundary,
     };
   } while (Date.now() < deadline);
+  return { done: false, cursor: sync.cursor };
+}
+
+type ReconcileCandidate = {
+  email: string;
+  revision: number;
+  kind: string;
+  source: string;
+  sourceRef: string | null;
+  occurredAt: Date | null;
+  createdAt: Date;
+  writtenAt: Date | null;
+  pendingOutbound: boolean;
+  latestExternalOptOutAt: Date | null;
+};
+
+export function shouldClearSalesforceSuppression(
+  candidate: ReconcileCandidate,
+  contacts: SalesforceContact[],
+) {
+  if (!MARKETING_SUPPRESSION_KINDS.includes(candidate.kind))
+    return { clear: false as const };
+  if (contacts.some((record) => record.HasOptedOutOfEmail !== false))
+    return { clear: false as const };
+
+  let maxModstamp: Date | null = null;
+  let latestContactId: string | null = candidate.sourceRef;
+  for (const record of contacts) {
+    if (!sfId(record.Id)) continue;
+    const modstamp = record.SystemModstamp
+      ? new Date(record.SystemModstamp)
+      : null;
+    if (modstamp && !Number.isNaN(modstamp.getTime())) {
+      if (!maxModstamp || modstamp > maxModstamp) {
+        maxModstamp = modstamp;
+        latestContactId = record.Id;
+      }
+    } else if (!latestContactId) {
+      latestContactId = record.Id;
+    }
+  }
+
+  if (candidate.source === "salesforce") {
+    if (
+      candidate.latestExternalOptOutAt &&
+      (!maxModstamp || candidate.latestExternalOptOutAt >= maxModstamp)
+    )
+      return { clear: false as const };
+    return { clear: true as const, maxModstamp, latestContactId };
+  }
+
+  if (candidate.pendingOutbound || !candidate.writtenAt || !maxModstamp)
+    return { clear: false as const };
+  if (maxModstamp <= candidate.writtenAt) return { clear: false as const };
+  if (
+    candidate.latestExternalOptOutAt &&
+    maxModstamp <= candidate.latestExternalOptOutAt
+  )
+    return { clear: false as const };
+
+  return { clear: true as const, maxModstamp, latestContactId };
+}
+
+export async function reconcileSalesforceOptIns(
+  rawEmails: string[],
+  orgId: string,
+  guard?: () => Promise<void>,
+) {
+  const uniqueEmails = [
+    ...new Set(
+      rawEmails
+        .map((email) => normalizedEmail(email))
+        .filter((email): email is string => Boolean(email)),
+    ),
+  ];
+  if (!uniqueEmails.length) return { cleared: 0 };
+
+  const candidates = await db.$queryRaw<ReconcileCandidate[]>(Prisma.sql`
+    SELECT s.email, s.revision, s.kind, s.source, s."sourceRef", s."occurredAt", s."createdAt",
+      (SELECT MAX(e."processedAt")
+       FROM "forcemultiplier"."SuppressionEvent" e
+       WHERE e.email = s.email
+         AND e."orgId" = ${orgId}
+         AND e.direction = ${TO_SALESFORCE}
+         AND e."suppressionRevision" = s.revision
+         AND e.status IN ('written', 'already_opted_out')
+      ) AS "writtenAt",
+      EXISTS (
+        SELECT 1 FROM "forcemultiplier"."SuppressionEvent" e
+        WHERE e.email = s.email
+          AND e."orgId" = ${orgId}
+          AND e.direction = ${TO_SALESFORCE}
+          AND e."suppressionRevision" = s.revision
+          AND e.status NOT IN ('written', 'already_opted_out', 'superseded')
+      ) AS "pendingOutbound",
+      (SELECT MAX(GREATEST(COALESCE(e."occurredAt", e."recordedAt"), e."recordedAt"))
+       FROM "forcemultiplier"."SuppressionEvent" e
+       WHERE e.email = s.email
+         AND e.direction NOT IN (${TO_SALESFORCE}, ${TO_FORCE_MULTIPLIER}, ${SALESFORCE_RESUBSCRIBE})
+      ) AS "latestExternalOptOutAt"
+    FROM "forcemultiplier"."Suppression" s
+    WHERE s.email IN (${Prisma.join(uniqueEmails)})
+      AND s.kind IN (${Prisma.join(MARKETING_SUPPRESSION_KINDS)})
+  `);
+  if (!candidates.length) return { cleared: 0 };
+
+  const liveRecords: SalesforceContact[] = [];
+  for (let offset = 0; offset < candidates.length; offset += 100) {
+    if (guard) await guard();
+    liveRecords.push(
+      ...(await querySalesforceEmails(
+        candidates.slice(offset, offset + 100).map((row) => row.email),
+        orgId,
+      )),
+    );
+  }
+  const matches = salesforceMatches(liveRecords);
+
+  let marketingDomains: string[] | null = null;
+  let cleared = 0;
+  for (const candidate of candidates) {
+    const decision = shouldClearSalesforceSuppression(
+      candidate,
+      matches.get(candidate.email) ?? [],
+    );
+    if (!decision.clear) continue;
+
+    if (
+      candidate.source === "mailgun" ||
+      candidate.source === "mailgun_webhook"
+    ) {
+      if (marketingDomains === null) {
+        const status = await mailgunStatus();
+        marketingDomains = status.configured
+          ? marketingDomainsFrom(status.domains)
+          : [];
+      }
+      try {
+        for (const domain of marketingDomains)
+          await deleteMailgunUnsubscribe(candidate.email, domain);
+      } catch (error) {
+        console.warn(
+          "Mailgun unsubscribe removal failed during Salesforce resubscribe",
+          {
+            email: candidate.email,
+            error: publicError(error).error,
+          },
+        );
+        continue;
+      }
+    }
+
+    if (guard) await guard();
+    const recordedAt = new Date();
+    const occurredAt = decision.maxModstamp ?? recordedAt;
+    const removed = await db.$transaction(async (tx) => {
+      const deleted = await tx.suppression.deleteMany({
+        where: {
+          email: candidate.email,
+          revision: candidate.revision,
+          kind: { in: MARKETING_SUPPRESSION_KINDS },
+        },
+      });
+      if (!deleted.count) return false;
+      if (candidate.source === "salesforce")
+        await tx.suppressionEvent.updateMany({
+          where: {
+            orgId,
+            email: candidate.email,
+            direction: TO_SALESFORCE,
+            source: "salesforce",
+            suppressionRevision: candidate.revision,
+            status: {
+              in: ["queued", "pending", "failed", "ambiguous", "unmatched"],
+            },
+          },
+          data: {
+            status: "superseded",
+            error: null,
+            processedAt: recordedAt,
+          },
+        });
+      await tx.suppressionEvent.createMany({
+        data: [
+          {
+            dedupeKey: `sf_resub:${orgId}:${candidate.email}:${candidate.revision}:${occurredAt.toISOString()}`,
+            orgId,
+            suppressionRevision: candidate.revision,
+            email: candidate.email,
+            kind: candidate.kind,
+            direction: SALESFORCE_RESUBSCRIBE,
+            source: "salesforce",
+            sourceRef: decision.latestContactId,
+            occurredAt,
+            recordedAt,
+            salesforceId: decision.latestContactId,
+            status: "cleared",
+            processedAt: recordedAt,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      return true;
+    });
+    if (removed) cleared += 1;
+  }
+  return { cleared };
+}
+
+export function salesforceOptInQuery(cursor: Date, boundary: Date) {
+  return [
+    "SELECT Id, Email, HasOptedOutOfEmail, SystemModstamp FROM Contact",
+    "WHERE HasOptedOutOfEmail = false",
+    `AND SystemModstamp > ${cursor.toISOString()}`,
+    `AND SystemModstamp <= ${boundary.toISOString()}`,
+    "ORDER BY SystemModstamp, Id",
+    "LIMIT 2000",
+  ].join(" ");
+}
+
+async function scanSalesforceOptIns(
+  cursor: Date,
+  boundary: Date,
+  orgId: string,
+  guard: () => Promise<void>,
+) {
+  await guard();
+  const page = await providerRequest(
+    "salesforce",
+    `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(
+      salesforceOptInQuery(cursor, boundary),
+    )}`,
+    {},
+    { externalId: orgId, timeoutMs: 25000 },
+  );
+  if (!Array.isArray(page?.records))
+    throw new AppError("Salesforce returned an incomplete opt-in page.", 502);
+  if (!page.records.length) return;
+
+  const ids: string[] = [];
+  const emails: string[] = [];
+  for (const record of page.records as SalesforceContact[]) {
+    if (!sfId(record.Id) || record.HasOptedOutOfEmail !== false) continue;
+    ids.push(record.Id);
+    const email = normalizedEmail(record.Email);
+    if (email) emails.push(email);
+  }
+  if (ids.length) {
+    await guard();
+    await db.$executeRaw(Prisma.sql`
+      UPDATE "forcemultiplier"."Person"
+      SET "optedOut" = false, "updatedAt" = NOW()
+      WHERE "orgId" = ${orgId}
+        AND "salesforceId" IN (${Prisma.join(ids)})
+        AND "optedOut" = true
+    `);
+  }
+  if (emails.length) await reconcileSalesforceOptIns(emails, orgId, guard);
 }
 
 type OutboundCandidate = {
@@ -425,7 +693,7 @@ async function queueOutbound(orgId: string) {
     LEFT JOIN LATERAL (
       SELECT e.direction, e."orgId", e."campaignId", e."campaignName", e.subject, e."providerMessageId"
       FROM "forcemultiplier"."SuppressionEvent" e
-      WHERE e.email = s.email AND e.direction <> ${TO_SALESFORCE}
+      WHERE e.email = s.email AND e.direction NOT IN (${TO_SALESFORCE}, ${SALESFORCE_RESUBSCRIBE})
       ORDER BY e."recordedAt" DESC
       LIMIT 1
     ) origin ON TRUE
@@ -478,7 +746,7 @@ export function salesforceMatches(records: SalesforceContact[]) {
 }
 
 async function querySalesforceEmails(emails: string[], orgId: string) {
-  const query = `SELECT Id, Email, HasOptedOutOfEmail FROM Contact WHERE Email IN (${emails.map(quote).join(",")})`;
+  const query = `SELECT Id, Email, HasOptedOutOfEmail, SystemModstamp FROM Contact WHERE Email IN (${emails.map(quote).join(",")})`;
   const records: SalesforceContact[] = [];
   let cursor: string | undefined;
   do {
@@ -690,7 +958,20 @@ export async function runSalesforceSuppressionSync() {
       )
         throw new AppError("Opt-out sync lease expired. Run sync again.", 409);
     };
-    await scanSalesforceOptOuts(sync, sync.orgId!, guard);
+    const previousCursor = sync.cursor;
+    const scan = await scanSalesforceOptOuts(sync, sync.orgId!, guard);
+    if (
+      previousCursor &&
+      scan.done &&
+      scan.cursor &&
+      scan.cursor > previousCursor
+    )
+      await scanSalesforceOptIns(
+        previousCursor,
+        scan.cursor,
+        sync.orgId!,
+        guard,
+      );
     await queueOutbound(sync.orgId!);
     await matchOutbound(sync.orgId!);
     await writeOutbound(sync.orgId!, guard);

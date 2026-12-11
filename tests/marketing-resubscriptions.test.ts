@@ -26,6 +26,7 @@ function matches(row: any, where: any): boolean {
       return Object.entries(value).every(([op, expected]: [string, any]) => {
         if (op === "not") return actual !== expected;
         if (op === "in") return expected.includes(actual);
+        if (op === "notIn") return !expected.includes(actual);
         if (op === "gte") return actual != null && actual >= expected;
         if (op === "lt") return actual != null && actual < expected;
         if (op === "equals")
