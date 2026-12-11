@@ -370,8 +370,8 @@ test("Mailgun email webhooks update delivery, permanent bounce + suppression, an
   const originalEventCreateMany = db.campaignTrackingEvent.createMany;
   const originalEventFindMany = db.campaignTrackingEvent.findMany;
   const originalSupEventCreate = db.suppressionEvent.createMany;
-  const originalSupFind = db.suppression.findUnique;
-  const originalSupCreate = db.suppression.create;
+  const originalSupCreateMany = db.suppression.createMany;
+  const originalSupUpdateMany = db.suppression.updateMany;
   const originalTx = db.$transaction;
 
   const updates: any[] = [];
@@ -411,12 +411,13 @@ test("Mailgun email webhooks update delivery, permanent bounce + suppression, an
   db.suppressionEvent.createMany = (async () => ({
     count: 1,
   })) as unknown as typeof originalSupEventCreate;
-  db.suppression.findUnique = (async () =>
-    null) as unknown as typeof originalSupFind;
-  db.suppression.create = (async (args: any) => {
-    createdSuppressions.push(args.data);
-    return args.data;
-  }) as unknown as typeof originalSupCreate;
+  db.suppression.createMany = (async (args: any) => {
+    createdSuppressions.push(...args.data);
+    return { count: args.data.length };
+  }) as unknown as typeof originalSupCreateMany;
+  db.suppression.updateMany = (async () => ({
+    count: 0,
+  })) as unknown as typeof originalSupUpdateMany;
   db.$transaction = (async (fn: any) => fn(db)) as typeof originalTx;
 
   t.after(() => {
@@ -425,8 +426,8 @@ test("Mailgun email webhooks update delivery, permanent bounce + suppression, an
     db.campaignTrackingEvent.createMany = originalEventCreateMany;
     db.campaignTrackingEvent.findMany = originalEventFindMany;
     db.suppressionEvent.createMany = originalSupEventCreate;
-    db.suppression.findUnique = originalSupFind;
-    db.suppression.create = originalSupCreate;
+    db.suppression.createMany = originalSupCreateMany;
+    db.suppression.updateMany = originalSupUpdateMany;
     db.$transaction = originalTx;
   });
 

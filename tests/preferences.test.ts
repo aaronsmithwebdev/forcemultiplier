@@ -70,11 +70,7 @@ test("subscriber unsubscribe records a durable global block and audit trail", as
   db.$transaction = (async (callback: (tx: unknown) => Promise<void>) =>
     callback({
       suppression: {
-        findUnique: async () => null,
-        create: async () => {
-          writes.push("suppression");
-        },
-        update: async () => {
+        upsert: async () => {
           writes.push("suppression");
         },
       },

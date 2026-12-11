@@ -237,34 +237,36 @@ async function recordSuppression(input: {
       skipDuplicates: true,
     });
     if (!event.count) return false;
-    const existing = await tx.suppression.findUnique({
-      where: { email: input.email },
-      select: { kind: true },
-    });
-    if (!existing) {
-      await tx.suppression.create({
-        data: {
+    const inserted = await tx.suppression.createMany({
+      data: [
+        {
           email: input.email,
           kind: input.kind,
           source: "mailgun",
           sourceRef: input.sourceRef,
           occurredAt: input.occurredAt,
         },
-      });
-    } else {
+      ],
+      skipDuplicates: true,
+    });
+    if (!inserted.count) {
       // Never downgrade a permanent delivery block (hard_bounce/complaint) back to a marketing unsubscribe.
-      const upgradeKind =
-        existing.kind === "global_unsubscribe" ||
-        existing.kind === "marketing_unsubscribe"
-          ? input.kind
-          : existing.kind;
-      await tx.suppression.update({
-        where: { email: input.email },
-        data: {
-          kind: upgradeKind,
-          revision: { increment: 1 },
-        },
-      });
+      const upgraded =
+        input.kind === "hard_bounce" || input.kind === "complaint"
+          ? await tx.suppression.updateMany({
+              where: {
+                email: input.email,
+                kind: { in: ["global_unsubscribe", "marketing_unsubscribe"] },
+              },
+              data: { kind: input.kind, revision: { increment: 1 } },
+            })
+          : { count: 0 };
+      if (!upgraded.count) {
+        await tx.suppression.updateMany({
+          where: { email: input.email },
+          data: { revision: { increment: 1 } },
+        });
+      }
     }
     return true;
   });

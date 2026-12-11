@@ -272,9 +272,8 @@ test("Mailgun webhooks handle spam complaints, temporary failures, and never dow
 
   const origRecipFind = db.campaignRecipient.findUnique;
   const origRecipUpdate = db.campaignRecipient.update;
-  const origSupFind = db.suppression.findUnique;
-  const origSupCreate = db.suppression.create;
-  const origSupUpdate = db.suppression.update;
+  const origSupCreateMany = db.suppression.createMany;
+  const origSupUpdateMany = db.suppression.updateMany;
   const origSupEv = db.suppressionEvent.createMany;
   const origTx = db.$transaction;
 
@@ -304,19 +303,29 @@ test("Mailgun webhooks handle spam complaints, temporary failures, and never dow
     recipUpdates.push(args.data);
     return args.data;
   }) as typeof origRecipUpdate;
-  db.suppression.findUnique = (async ({ where }: any) =>
-    supStore.get(where.email) ?? null) as unknown as typeof origSupFind;
-  db.suppression.create = (async ({ data }: any) => {
-    const row = { email: data.email, kind: data.kind, revision: 0 };
-    supStore.set(data.email, row);
-    return row;
-  }) as unknown as typeof origSupCreate;
-  db.suppression.update = (async ({ where, data }: any) => {
-    const row = supStore.get(where.email)!;
-    row.kind = data.kind ?? row.kind;
+  db.suppression.createMany = (async ({ data }: any) => {
+    let count = 0;
+    for (const item of data) {
+      if (!supStore.has(item.email)) {
+        supStore.set(item.email, {
+          email: item.email,
+          kind: item.kind,
+          revision: 0,
+        });
+        count++;
+      }
+    }
+    return { count };
+  }) as unknown as typeof origSupCreateMany;
+  db.suppression.updateMany = (async ({ where, data }: any) => {
+    const row = supStore.get(where.email);
+    if (!row) return { count: 0 };
+    if (where.kind?.in && !where.kind.in.includes(row.kind))
+      return { count: 0 };
+    if (data.kind) row.kind = data.kind;
     row.revision += 1;
-    return row;
-  }) as unknown as typeof origSupUpdate;
+    return { count: 1 };
+  }) as unknown as typeof origSupUpdateMany;
   db.suppressionEvent.createMany = (async () => ({
     count: 1,
   })) as unknown as typeof origSupEv;
@@ -325,9 +334,8 @@ test("Mailgun webhooks handle spam complaints, temporary failures, and never dow
   t.after(() => {
     db.campaignRecipient.findUnique = origRecipFind;
     db.campaignRecipient.update = origRecipUpdate;
-    db.suppression.findUnique = origSupFind;
-    db.suppression.create = origSupCreate;
-    db.suppression.update = origSupUpdate;
+    db.suppression.createMany = origSupCreateMany;
+    db.suppression.updateMany = origSupUpdateMany;
     db.suppressionEvent.createMany = origSupEv;
     db.$transaction = origTx;
   });
@@ -376,6 +384,52 @@ test("Mailgun webhooks handle spam complaints, temporary failures, and never dow
     now,
   );
   assert.equal(supStore.get("donor@example.org")?.kind, "complaint");
+
+  // 4. Parallel unsubscribe + hard_bounce + complaint for the same address never collides
+  supStore.clear();
+  const parallelResults = await Promise.all([
+    receiveMailgunWebhook(
+      sign("tok_p1", {
+        id: "ev_p1",
+        event: "unsubscribed",
+        timestamp: now / 1000,
+        recipient: "alice@example.com",
+      }),
+      signingKey,
+      now,
+    ),
+    receiveMailgunWebhook(
+      sign("tok_p2", {
+        id: "ev_p2",
+        event: "failed",
+        severity: "permanent",
+        reason: "bounce",
+        timestamp: now / 1000,
+        recipient: "alice@example.com",
+      }),
+      signingKey,
+      now,
+    ),
+    receiveMailgunWebhook(
+      sign("tok_p3", {
+        id: "ev_p3",
+        event: "complained",
+        timestamp: now / 1000,
+        recipient: "alice@example.com",
+      }),
+      signingKey,
+      now,
+    ),
+  ]);
+  assert.equal(
+    parallelResults.every((r) => r.received === true),
+    true,
+  );
+  assert.ok(
+    ["hard_bounce", "complaint"].includes(
+      supStore.get("alice@example.com")?.kind ?? "",
+    ),
+  );
 });
 
 test("RFC 8058 one-click route unsubscribes on POST and redirects safely on GET without unsubscribing", async (t) => {
@@ -399,11 +453,7 @@ test("RFC 8058 one-click route unsubscribes on POST and redirects safely on GET 
   db.$transaction = (async (fn: any) =>
     fn({
       suppression: {
-        findUnique: async () => null,
-        create: async () => {
-          unsubWrites++;
-        },
-        update: async () => {
+        upsert: async () => {
           unsubWrites++;
         },
       },

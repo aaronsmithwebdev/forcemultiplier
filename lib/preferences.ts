@@ -171,20 +171,11 @@ export async function unsubscribeAll(
 ) {
   const now = new Date();
   await db.$transaction(async (tx) => {
-    const existing = await tx.suppression.findUnique({
+    await tx.suppression.upsert({
       where: { email },
-      select: { kind: true },
+      create: { email, source, occurredAt: now },
+      update: { revision: { increment: 1 } },
     });
-    if (!existing) {
-      await tx.suppression.create({
-        data: { email, source, occurredAt: now },
-      });
-    } else {
-      await tx.suppression.update({
-        where: { email },
-        data: { revision: { increment: 1 } },
-      });
-    }
     await tx.suppressionEvent.create({
       data: {
         dedupeKey: `preferences:${randomUUID()}`,

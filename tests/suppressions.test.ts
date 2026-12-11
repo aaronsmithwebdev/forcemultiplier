@@ -90,15 +90,11 @@ test("signed Mailgun unsubscribe, complaint, and hard bounce webhooks are immedi
 
   let createdSuppression: any;
   let event: any;
-  mockMethod(t, db.suppression, "findUnique", async () => null);
-  mockMethod(t, db.suppression, "create", async (args: any) => {
-    createdSuppression = args.data;
-    return args.data;
+  mockMethod(t, db.suppression, "createMany", async (args: any) => {
+    createdSuppression = args.data[0];
+    return { count: 1 };
   });
-  mockMethod(t, db.suppression, "update", async (args: any) => {
-    createdSuppression = { ...createdSuppression, ...args.data };
-    return createdSuppression;
-  });
+  mockMethod(t, db.suppression, "updateMany", async () => ({ count: 0 }));
   mockMethod(t, db.suppressionEvent, "createMany", async (args: any) => {
     event = args;
     return { count: 1 };
@@ -143,7 +139,7 @@ test("signed Mailgun unsubscribe, complaint, and hard bounce webhooks are immedi
 
   // Duplicate webhook is ignored cleanly
   mockMethod(t, db.suppressionEvent, "createMany", async () => ({ count: 0 }));
-  mockMethod(t, db.suppression, "create", async () => {
+  mockMethod(t, db.suppression, "createMany", async () => {
     throw new Error("Duplicate webhook must not suppress again");
   });
   assert.deepEqual(await receiveMailgunWebhook(payload, signingKey, now), {
