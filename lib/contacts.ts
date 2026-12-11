@@ -340,7 +340,7 @@ export async function getContactDetail(id: string) {
       select: { id: true, audienceId: true },
     }),
     db.campaignRecipient.findMany({
-      where: { personId: { in: personIds } },
+      where: { personId: { in: personIds }, status: { not: "suppressed" } },
       orderBy: { updatedAt: "desc" },
       include: {
         send: {

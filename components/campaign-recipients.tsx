@@ -452,7 +452,7 @@ export function CampaignRecipients({ id }: { id: string }) {
   async function cancelSend() {
     if (
       !window.confirm(
-        "Cancel this scheduled campaign? Resend may already have started sending if the send time has passed.",
+        "Cancel this scheduled campaign? Emails already sent cannot be recalled.",
       )
     )
       return;
@@ -525,7 +525,7 @@ export function CampaignRecipients({ id }: { id: string }) {
                   : ["waiting", "scheduled"].includes(sendState.status)
                     ? "Campaign scheduled"
                     : sendState.status === "queued"
-                      ? "Campaign queued at Resend"
+                      ? "Campaign queued at Mailgun"
                       : sendState.status === "refreshing"
                         ? "Checking audience freshness"
                         : sendState.status === "review"
@@ -540,27 +540,25 @@ export function CampaignRecipients({ id }: { id: string }) {
             </strong>
             <p>
               {sendState.status === "sent"
-                ? `${Number(sendState.counts.recipients || 0).toLocaleString()} addresses were submitted to Resend${sendState.finishedAt ? ` on ${date(sendState.finishedAt)}` : ""}.`
+                ? `${Number(sendState.counts.recipients || 0).toLocaleString()} addresses were submitted to Mailgun${sendState.finishedAt ? ` on ${date(sendState.finishedAt)}` : ""}.`
                 : sendState.status === "canceled"
-                  ? "The campaign was canceled. Emails already sent from a Resend queue cannot be recalled."
+                  ? "The campaign was canceled before dispatch."
                   : sendState.status === "waiting"
                     ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Earliest send ${date(sendState.scheduledAt)}. ${sendState.error || "Submission waits for a completed Salesforce opt-out scan and a final consent check."}`
                     : ["scheduled", "queued"].includes(sendState.status)
                       ? `${Number(sendState.counts.recipients || 0).toLocaleString()} recipients · Send time ${date(sendState.scheduledAt)}.`
                       : sendState.status === "review"
-                        ? review.serviceNotice
-                          ? "Resend may have accepted a transactional batch before the connection failed. Check Resend before taking any further action."
-                          : "Resend may have accepted the broadcast before the connection failed. Check the Resend broadcast before taking any further action."
+                        ? "Mailgun may have accepted one or more batches before an error stopped sending. Check Mailgun logs before taking any further action."
                         : sendState.error ||
                           (sendState.status === "refreshing"
                             ? sendState.scheduledAt
                               ? `Audience freshness will be checked around ${date(new Date(new Date(sendState.scheduledAt).getTime() - 3 * 3_600_000))}, or sooner if the send is less than 3 hours away.`
                               : "Selected audiences will be refreshed from their sources when required before recipients are frozen."
                             : review.serviceNotice
-                              ? "MitoNews is sending the service notice through Resend in transactional batches."
+                              ? "MitoNews is sending the service notice through Mailgun in batches."
                               : sendState.scheduledAt
-                                ? `Preparing the Resend broadcast for ${date(sendState.scheduledAt)}.`
-                                : "MitoNews is building the Resend segment and sending the broadcast in the background.")}
+                                ? `Preparing the campaign for ${date(sendState.scheduledAt)}.`
+                                : "MitoNews is sending the campaign through Mailgun in background batches.")}
             </p>
             {sendState.status === "sent" && (
               <div style={{ marginTop: 12 }}>

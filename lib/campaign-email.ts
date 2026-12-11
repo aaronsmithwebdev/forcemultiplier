@@ -8,6 +8,11 @@ import {
 } from "@templatical/types";
 import { AppError } from "./errors";
 import { footerLayout } from "./email-layout";
+import {
+  mailgunStatus,
+  resolveMailgunSendingDomain,
+  sendMailgunMessage,
+} from "./mailgun";
 import { renderCustomBlockHtml } from "./custom-social-icons";
 import { appUrl } from "./security";
 import {
@@ -24,17 +29,20 @@ export type CampaignEmailSettings = {
   footerContent: TemplateContent | null;
 };
 
-export function resendTestPayload(
+export function mailgunTestPayload(
   settings: CampaignEmailSettings,
   recipient: string,
   html: string,
+  domain: string,
 ) {
   return {
+    domain,
     from: `${settings.fromName} <${settings.fromEmail}>`,
-    to: [recipient],
+    to: recipient,
     subject: `[TEST] ${settings.subject}`,
     html,
-    reply_to: settings.replyToEmail,
+    replyTo: settings.replyToEmail,
+    tags: ["test"],
   };
 }
 
@@ -159,60 +167,61 @@ export function renderCampaignHtml(
   return renderEmailHtml(content, footerLayout(content, footer));
 }
 
-export async function sendResendTest(
+export async function sendMailgunTest(
   settings: CampaignEmailSettings,
   recipient: string,
   content: TemplateContent,
-  key = process.env.RESEND_API_KEY,
+  key = process.env.MAILGUN_API_KEY,
   request: typeof fetch = fetch,
+  sendingDomain?: string,
 ) {
   if (!key?.trim())
     throw new AppError(
-      "Resend is not configured. Add RESEND_API_KEY, then try again.",
+      "Mailgun is not configured. Add MAILGUN_API_KEY, then try again.",
       409,
     );
   const html = await renderCampaignHtml(content, settings.footerContent);
-  return sendResendTestHtml(settings, recipient, html, key, request);
+  return sendMailgunTestHtml(
+    settings,
+    recipient,
+    html,
+    key,
+    request,
+    sendingDomain,
+  );
 }
 
-export async function sendResendTestHtml(
+export async function sendMailgunTestHtml(
   settings: CampaignEmailSettings,
   recipient: string,
   html: string,
-  key = process.env.RESEND_API_KEY,
+  key = process.env.MAILGUN_API_KEY,
   request: typeof fetch = fetch,
+  sendingDomain?: string,
 ) {
   if (!key?.trim())
     throw new AppError(
-      "Resend is not configured. Add RESEND_API_KEY, then try again.",
+      "Mailgun is not configured. Add MAILGUN_API_KEY, then try again.",
       409,
     );
-  const response = await request("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key.trim()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(resendTestPayload(settings, recipient, html)),
-    signal: AbortSignal.timeout(15000),
-    cache: "no-store",
-    redirect: "error",
-  });
-  if (response.ok) return response.json();
-  let message = "";
-  try {
-    const data = await response.json();
-    message = typeof data?.message === "string" ? data.message : "";
-  } catch {}
-  if (response.status === 401)
-    throw new AppError("Resend rejected RESEND_API_KEY.", 409);
-  if (response.status === 429)
+  let domain = sendingDomain;
+  if (!domain) {
+    const status = await mailgunStatus(key, request);
+    domain =
+      resolveMailgunSendingDomain(
+        settings.fromEmail,
+        "service",
+        status.domains,
+      ) ?? undefined;
+  }
+  if (!domain)
     throw new AppError(
-      "Resend rate-limited this test. Try again shortly.",
-      429,
+      "The From email must align with a verified Mailgun sending domain.",
+      409,
     );
-  throw new AppError(
-    message || `Resend could not send the test (${response.status}).`,
-    response.status === 403 || response.status === 422 ? 409 : 502,
+  return sendMailgunMessage(
+    mailgunTestPayload(settings, recipient, html, domain),
+    key,
+    request,
   );
 }

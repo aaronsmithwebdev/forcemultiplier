@@ -116,7 +116,7 @@ test("authConfirmUrl constructs a local /auth/confirm URL", () => {
   assert.equal(url.searchParams.get("next"), "/reset-password?mode=invite");
 });
 
-test("sendAuthEmail escapes HTML and falls back gracefully without Resend key", async () => {
+test("sendAuthEmail escapes HTML and falls back gracefully without Mailgun key", async () => {
   const missing = await sendAuthEmail(
     {
       to: "user@example.com",
@@ -132,7 +132,7 @@ test("sendAuthEmail escapes HTML and falls back gracefully without Resend key", 
 
   const prevFrom = process.env.AUTH_FROM_EMAIL;
   process.env.AUTH_FROM_EMAIL = "MitoNews <noreply@example.com>";
-  let sentBody = "";
+  let sentForm: FormData | null = null;
   try {
     const delivered = await sendAuthEmail(
       {
@@ -144,22 +144,37 @@ test("sendAuthEmail escapes HTML and falls back gracefully without Resend key", 
         actionUrl:
           "http://localhost:3000/auth/confirm?token_hash=abc&type=invite",
       },
-      "re_test_key",
-      (async (_url, init) => {
-        sentBody = String(init?.body || "");
+      "mg_test_key",
+      (async (url, init) => {
+        if (String(url).includes("/domains")) {
+          return new Response(
+            JSON.stringify({
+              total_count: 1,
+              items: [
+                {
+                  name: "service.example.com",
+                  state: "active",
+                  is_disabled: false,
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        sentForm = init?.body as FormData;
         return new Response(JSON.stringify({ id: "email_1" }), { status: 200 });
       }) as typeof fetch,
     );
     assert.equal(delivered.sent, true);
-    const parsed = JSON.parse(sentBody);
-    assert.equal(parsed.from, "MitoNews <noreply@example.com>");
-    assert.ok(parsed.html.includes(">MitoNews</p>"));
-    assert.ok(!parsed.html.includes("ForceMultiplier"));
-    assert.ok(!parsed.html.includes("<script>"));
-    assert.ok(parsed.html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    const html = String(sentForm!.get("html"));
+    assert.equal(sentForm!.get("from"), "MitoNews <noreply@example.com>");
+    assert.ok(html.includes(">MitoNews</p>"));
+    assert.ok(!html.includes("ForceMultiplier"));
+    assert.ok(!html.includes("<script>"));
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
 
     delete process.env.AUTH_FROM_EMAIL;
-    let fallbackBody = "";
+    let fallbackForm: FormData | null = null;
     const fallbackDelivered = await sendAuthEmail(
       {
         to: "user@example.com",
@@ -170,31 +185,35 @@ test("sendAuthEmail escapes HTML and falls back gracefully without Resend key", 
         actionUrl:
           "http://localhost:3000/auth/confirm?token_hash=abc&type=invite",
       },
-      "re_test_key",
+      "mg_test_key",
       (async (url, init) => {
         if (String(url).includes("/domains")) {
           return new Response(
             JSON.stringify({
-              data: [
+              total_count: 2,
+              items: [
                 {
-                  name: "mito.org.au",
-                  status: "verified",
-                  capabilities: { sending: "enabled" },
+                  name: "news.mito.org.au",
+                  state: "active",
+                  is_disabled: false,
+                },
+                {
+                  name: "service.mito.org.au",
+                  state: "active",
+                  is_disabled: false,
                 },
               ],
             }),
             { status: 200 },
           );
         }
-        fallbackBody = String(init?.body || "");
+        assert.match(String(url), /\/v3\/service\.mito\.org\.au\/messages$/);
+        fallbackForm = init?.body as FormData;
         return new Response(JSON.stringify({ id: "email_2" }), { status: 200 });
       }) as typeof fetch,
     );
     assert.equal(fallbackDelivered.sent, true);
-    assert.equal(
-      JSON.parse(fallbackBody).from,
-      "MitoNews <noreply@mito.org.au>",
-    );
+    assert.equal(fallbackForm!.get("from"), "MitoNews <noreply@mito.org.au>");
   } finally {
     if (prevFrom === undefined) delete process.env.AUTH_FROM_EMAIL;
     else process.env.AUTH_FROM_EMAIL = prevFrom;

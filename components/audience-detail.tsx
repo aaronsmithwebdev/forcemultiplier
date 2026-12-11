@@ -886,8 +886,8 @@ export function AudienceDetail({ id }: { id: string }) {
           <>
             <p>
               {data.exclusionAudienceIds.length
-                ? `${data.exclusionAudienceIds.length} audience${data.exclusionAudienceIds.length === 1 ? "" : "s"} excluded by email address from Constant Contact deliveries and Resend campaigns.`
-                : "No audiences excluded from Constant Contact deliveries or Resend campaigns."}
+                ? `${data.exclusionAudienceIds.length} audience${data.exclusionAudienceIds.length === 1 ? "" : "s"} excluded by email address from Constant Contact deliveries and Mailgun campaigns.`
+                : "No audiences excluded from Constant Contact deliveries or Mailgun campaigns."}
             </p>
             <Button
               variant="secondary"

@@ -4,17 +4,18 @@ import { publicError } from "../lib/errors";
 import { db } from "../lib/db";
 import {
   applyBulkPreference,
+  oneClickUnsubscribeUrl,
   preferenceEmail,
   preferenceUrl,
   previewBulkPreference,
   unsubscribeAll,
 } from "../lib/preferences";
 import {
+  buildMailgunRecipientVariables,
   prepareBroadcastHtml,
-  resendContactImportCsv,
 } from "../lib/campaign-sends";
 
-test("marketing imports include a personalised, tamper-resistant preference link", () => {
+test("marketing variables include personalised, tamper-resistant preference and one-click links", () => {
   const original = process.env.APP_ENCRYPTION_KEY;
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   try {
@@ -24,20 +25,33 @@ test("marketing imports include a personalised, tamper-resistant preference link
       preferenceEmail(url.searchParams.get("token")!),
       "person@example.org",
     );
+    const oneClick = new URL(
+      oneClickUnsubscribeUrl("person@example.org", "send_1"),
+    );
+    assert.equal(oneClick.pathname, "/api/email-preferences/one-click");
+    assert.equal(oneClick.searchParams.get("s"), "send_1");
+    assert.equal(
+      preferenceEmail(oneClick.searchParams.get("token")!),
+      "person@example.org",
+    );
     assert.throws(
       () => preferenceEmail(`${url.searchParams.get("token")}x`),
       /Invalid preference link/,
     );
-    const csv = resendContactImportCsv(
-      [{ email: "person@example.org", name: null, salesforceId: null }],
+    const vars = buildMailgunRecipientVariables(
+      { email: "person@example.org", name: null },
       [],
-      true,
+      "send_1",
+      false,
     );
-    assert.match(csv, /Preference URL/);
-    assert.match(csv, /manage-email-preferences/);
+    assert.match(vars.preference_url, /manage-email-preferences/);
+    assert.match(
+      vars.one_click_unsubscribe_url,
+      /api\/email-preferences\/one-click/,
+    );
     assert.match(
       prepareBroadcastHtml("<body>Hi</body>"),
-      /contact\.preference_url/,
+      /%recipient\.preference_url%/,
     );
   } finally {
     if (original === undefined) delete process.env.APP_ENCRYPTION_KEY;
@@ -56,7 +70,11 @@ test("subscriber unsubscribe records a durable global block and audit trail", as
   db.$transaction = (async (callback: (tx: unknown) => Promise<void>) =>
     callback({
       suppression: {
-        upsert: async () => {
+        findUnique: async () => null,
+        create: async () => {
+          writes.push("suppression");
+        },
+        update: async () => {
           writes.push("suppression");
         },
       },

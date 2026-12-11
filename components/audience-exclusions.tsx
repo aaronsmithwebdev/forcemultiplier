@@ -28,7 +28,7 @@ export function AudienceExclusions({
     <div>
       <p className="muted">
         Email addresses in the latest completed pull of any selected audience
-        will be left out of Constant Contact list deliveries and Resend
+        will be left out of Constant Contact list deliveries and Mailgun
         campaigns using this audience, even if another Contact has the same
         address. Pull each excluded audience before sending.
       </p>

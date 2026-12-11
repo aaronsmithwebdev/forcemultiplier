@@ -55,11 +55,15 @@ type State = {
 const direction = (value: string) =>
   value === "salesforce_to_forcemultiplier"
     ? "Salesforce → MitoNews"
-    : value === "resend_to_forcemultiplier"
-      ? "Resend → MitoNews"
-      : value === "forcemultiplier_to_salesforce"
-        ? "MitoNews → Salesforce"
-        : "CSV → MitoNews";
+    : value === "mailgun_to_forcemultiplier"
+      ? "Mailgun → MitoNews"
+      : value === "resend_to_forcemultiplier"
+        ? "Resend → MitoNews"
+        : value === "subscriber_to_forcemultiplier"
+          ? "Subscriber → MitoNews"
+          : value === "forcemultiplier_to_salesforce"
+            ? "MitoNews → Salesforce"
+            : "CSV → MitoNews";
 
 const originatingEmail = (event: Event) =>
   event.subject ||
@@ -233,8 +237,8 @@ export function Suppressions() {
                 onChange={(event) => setBaselineChecked(event.target.checked)}
               />
               I imported all approved past unsubscribe lists, reviewed invalid
-              or missing rows, and tested that a Resend unsubscribe appears
-              here.
+              or missing rows, and tested that a Mailgun or one-click
+              unsubscribe appears here.
             </label>
             <p>A new CSV import will require this check again.</p>
             <Button

@@ -32,7 +32,7 @@ export async function marketingConsentReadiness(runIds?: string[]) {
       : [],
   ]);
   const now = Date.now();
-  const webhookKey = process.env.RESEND_WEBHOOK_SECRET?.slice(6) ?? "";
+  const webhookKey = process.env.MAILGUN_WEBHOOK_SIGNING_KEY?.trim() ?? "";
   let reason: string | null = null;
   if (!account?.tokens || !account.externalId)
     reason = "Connect Salesforce to verify marketing consent.";
@@ -41,12 +41,9 @@ export async function marketingConsentReadiness(runIds?: string[]) {
       "Enable Salesforce opt-out sync for the connected org in Suppressions.";
   else if (!process.env.CRON_SECRET?.trim())
     reason = "Configure the scheduled opt-out worker before marketing sends.";
-  else if (
-    !process.env.RESEND_WEBHOOK_SECRET?.startsWith("whsec_") ||
-    !/^[A-Za-z0-9+/_-]+={0,2}$/.test(webhookKey) ||
-    Buffer.from(webhookKey, "base64").length < 16
-  )
-    reason = "Configure the Resend unsubscribe webhook before marketing sends.";
+  else if (webhookKey.length < 16)
+    reason =
+      "Configure the Mailgun webhook signing key before marketing sends.";
   else if (!sync.baselineConfirmedAt)
     reason =
       "Confirm the historical unsubscribe baseline and webhook test in Suppressions.";

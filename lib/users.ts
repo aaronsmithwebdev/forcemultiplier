@@ -9,7 +9,11 @@ import {
 } from "./auth";
 import { db } from "./db";
 import { AppError } from "./errors";
-import { resendStatus } from "./resend";
+import {
+  mailgunStatus,
+  resolveMailgunSendingDomain,
+  sendMailgunMessage,
+} from "./mailgun";
 import { appUrl } from "./security";
 import { hasSupabaseAdmin, supabase, supabaseAdmin } from "./supabase";
 
@@ -25,20 +29,34 @@ function escapeHtml(value: string) {
 }
 
 async function resolveAuthSender(
-  key = process.env.RESEND_API_KEY,
+  key = process.env.MAILGUN_API_KEY,
   request: typeof fetch = fetch,
-) {
-  const configured = process.env.AUTH_FROM_EMAIL?.trim();
-  if (configured) return configured;
+): Promise<{ from: string; domain: string } | null> {
   if (!key?.trim()) return null;
+  const configured = process.env.AUTH_FROM_EMAIL?.trim();
   try {
-    const status = await resendStatus(key, request);
-    const domain = status.domains.find(
-      (item: { name: string; status: string; sending: boolean }) =>
-        item.status === "verified" && item.sending,
+    const status = await mailgunStatus(key, request);
+    const active = status.domains.filter(
+      (item) => item.status === "verified" && item.sending,
     );
-    if (!domain) return null;
-    return `MitoNews <noreply@${domain.name}>`;
+    if (!active.length) return null;
+    if (configured) {
+      const emailMatch = configured.match(/<([^>]+)>/)?.[1] ?? configured;
+      const domain = resolveMailgunSendingDomain(emailMatch, "service", active);
+      if (!domain) return null;
+      return { from: configured, domain };
+    }
+    const service =
+      active.find(
+        (item) =>
+          item.name.startsWith("service.") ||
+          item.name.startsWith("transactional."),
+      ) ?? active[0]!;
+    const rootDomain = service.name.replace(/^(?:service|transactional)\./, "");
+    return {
+      from: `MitoNews <noreply@${rootDomain}>`,
+      domain: service.name,
+    };
   } catch {
     return null;
   }
@@ -54,19 +72,19 @@ export async function sendAuthEmail(
     actionUrl: string;
     footnote?: string;
   },
-  key = process.env.RESEND_API_KEY,
+  key = process.env.MAILGUN_API_KEY,
   request: typeof fetch = fetch,
 ): Promise<{ sent: boolean; note: string }> {
   if (!key?.trim())
     return {
       sent: false,
-      note: "RESEND_API_KEY is not configured. Share the one-time link manually.",
+      note: "MAILGUN_API_KEY is not configured. Share the one-time link manually.",
     };
-  const from = await resolveAuthSender(key, request);
-  if (!from)
+  const sender = await resolveAuthSender(key, request);
+  if (!sender)
     return {
       sent: false,
-      note: "No verified Resend sending domain or AUTH_FROM_EMAIL was found. Share the one-time link manually.",
+      note: "No verified Mailgun sending domain or aligned AUTH_FROM_EMAIL was found. Share the one-time link manually.",
     };
 
   const safeHeading = escapeHtml(input.heading);
@@ -99,34 +117,29 @@ export async function sendAuthEmail(
   </body>
 </html>`;
 
-  const response = await request("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key.trim()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from,
-      to: [input.to],
-      subject: input.subject,
-      html,
-    }),
-    signal: AbortSignal.timeout(15_000),
-    cache: "no-store",
-    redirect: "error",
-  });
-  if (response.ok) return { sent: true, note: `Email sent to ${input.to}.` };
-  let message = "";
   try {
-    const data = await response.json();
-    message = typeof data?.message === "string" ? data.message : "";
-  } catch {}
-  return {
-    sent: false,
-    note: message
-      ? `Email could not be delivered (${message}). Share the one-time link manually.`
-      : "Email could not be delivered. Share the one-time link manually.",
-  };
+    await sendMailgunMessage(
+      {
+        domain: sender.domain,
+        from: sender.from,
+        to: input.to,
+        subject: input.subject,
+        html,
+        tags: ["auth"],
+      },
+      key,
+      request,
+    );
+    return { sent: true, note: `Email sent to ${input.to}.` };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    return {
+      sent: false,
+      note: message
+        ? `Email could not be delivered (${message}). Share the one-time link manually.`
+        : "Email could not be delivered. Share the one-time link manually.",
+    };
+  }
 }
 
 async function generateOneTimeLink(input: {

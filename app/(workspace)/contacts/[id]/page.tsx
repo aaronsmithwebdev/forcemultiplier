@@ -220,7 +220,7 @@ export default async function Page({
           </dl>
           <p className="contact-panel-note">
             Open and click metrics are not shown because MitoNews does not yet
-            ingest those Resend delivery events.
+            ingest those Mailgun delivery events.
           </p>
         </section>
       </div>

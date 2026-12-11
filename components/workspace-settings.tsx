@@ -4,30 +4,24 @@ import { Clock3, ShieldCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { timeZones } from "@/lib/time-zone";
 import { templateMediaProvider } from "./template-media";
-import { useDate, useTimeZone } from "./time-zone";
+import { useTimeZone } from "./time-zone";
 import { api, Button, Heading, Loading, Notice } from "./common";
 
 type Settings = {
   businessName: string | null;
   logoUrl: string | null;
   timeZone: string;
-  retentionDays: number;
   audienceFreshnessDays: number;
-  lastRunAt?: string;
-  lastDeleted: number;
-  error?: string;
   schedulerReady: boolean;
 };
 
 export function WorkspaceSettings() {
-  const date = useDate();
   const { setTimeZone: setCurrentTimeZone } = useTimeZone();
   const router = useRouter();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [businessName, setBusinessName] = useState("");
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [timeZone, setTimeZone] = useState("Australia/Sydney");
-  const [retentionDays, setRetentionDays] = useState("90");
   const [audienceFreshnessDays, setAudienceFreshnessDays] = useState("3");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -40,7 +34,6 @@ export function WorkspaceSettings() {
         setBusinessName(value.businessName ?? "");
         setLogoUrl(value.logoUrl);
         setTimeZone(value.timeZone);
-        setRetentionDays(String(value.retentionDays));
         setAudienceFreshnessDays(String(value.audienceFreshnessDays));
       })
       .catch((cause) => setError(cause.message));
@@ -54,7 +47,6 @@ export function WorkspaceSettings() {
       const value = await api("settings", "PUT", {
         businessName: businessName.trim() || null,
         logoUrl,
-        retentionDays: Number(retentionDays),
         audienceFreshnessDays: Number(audienceFreshnessDays),
         timeZone,
       });
@@ -62,7 +54,6 @@ export function WorkspaceSettings() {
       setTimeZone(value.timeZone);
       setCurrentTimeZone(value.timeZone);
       router.refresh();
-      setRetentionDays(String(value.retentionDays));
       setAudienceFreshnessDays(String(value.audienceFreshnessDays));
       setMessage("Settings saved.");
     } catch (cause) {
@@ -85,8 +76,7 @@ export function WorkspaceSettings() {
             <div>
               <h2>Workspace settings</h2>
               <p>
-                Manage subscriber branding, time zone, audience freshness and
-                contact retention.
+                Manage subscriber branding, time zone, and audience freshness.
               </p>
             </div>
             <span className="row-icon">
@@ -194,43 +184,15 @@ export function WorkspaceSettings() {
                 source before sending.
               </small>
             </label>
-            <label>
-              Remove contacts after
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                required
-                value={retentionDays}
-                onChange={(event) => {
-                  setRetentionDays(event.target.value);
-                  setMessage("");
-                }}
-              />
-              <small>Days since the most recent campaign send.</small>
-            </label>
             <div className="connected-details">
-              <p>
-                <strong>Last cleanup:</strong> {date(settings.lastRunAt)}
-              </p>
-              <p>
-                <strong>Removed in that batch:</strong> {settings.lastDeleted}
-              </p>
               <p>
                 <strong>Scheduled worker:</strong>{" "}
                 {settings.schedulerReady ? "Ready" : "CRON_SECRET not set"}
               </p>
             </div>
-            {settings.error ? (
-              <div className="wide-field">
-                <Notice message={`Last cleanup failed: ${settings.error}`} />
-              </div>
-            ) : null}
           </div>
           <div className="settings-actions">
-            <small>
-              Audience freshness: 1–365 days. Retention: 1–3,650 days.
-            </small>
+            <small>Audience freshness: 1–365 days.</small>
             <Button busy={busy} onClick={() => void save()}>
               Save settings
             </Button>
@@ -240,10 +202,10 @@ export function WorkspaceSettings() {
       <div className="settings-note">
         <ShieldCheck size={18} />
         <p>
-          <strong>Consent remains protected.</strong> Active campaign contacts
-          are never removed. Before deleting an inactive Resend contact,
-          MitoNews records any Resend unsubscribe in its suppression ledger.
-          Contacts deleted from Resend can be created again by a future send.
+          <strong>Consent stays owned by MitoNews and Salesforce.</strong>{" "}
+          Mailgun sends batches directly without storing a separate contact
+          list, while webhooks record bounces, complaints, and unsubscribes back
+          into your suppression ledger.
         </p>
       </div>
     </>

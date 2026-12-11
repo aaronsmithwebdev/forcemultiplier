@@ -47,7 +47,7 @@ type Connection = {
     }[];
   };
 };
-type ResendStatus = {
+type MailgunStatus = {
   configured: boolean;
   domains: { name: string; status: string; sending: boolean }[];
   hasMore: boolean;
@@ -101,7 +101,7 @@ export function Connections() {
           {rows.map((row) => (
             <ConnectionCard key={row.provider} row={row} refresh={load} />
           ))}
-          <ResendCard />
+          <MailgunCard />
           <FunraisinCard />
         </div>
       )}
@@ -475,15 +475,15 @@ function ContactMirrorCard({
     </section>
   );
 }
-function ResendCard() {
-  const [status, setStatus] = useState<ResendStatus | null>(null);
+function MailgunCard() {
+  const [status, setStatus] = useState<MailgunStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function check() {
     setBusy(true);
     setError("");
     try {
-      setStatus(await api("resend/status"));
+      setStatus(await api("mailgun/status"));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -496,7 +496,7 @@ function ResendCard() {
   return (
     <section className="card connection-card">
       <div className="connection-card-top">
-        <span className="provider-logo resend">re</span>
+        <span className="provider-logo mailgun">mg</span>
         <Badge
           tone={
             status?.domains.some(
@@ -513,10 +513,11 @@ function ResendCard() {
               : "Not configured"}
         </Badge>
       </div>
-      <h2>Resend</h2>
+      <h2>Mailgun</h2>
       <p className="card-description">
-        Domain readiness is checked here; campaign test emails send through the
-        configured key.
+        Verified sending domains are checked here. Marketing campaigns route
+        through <code>news.*</code> domains and service/auth emails route
+        through <code>service.*</code> domains.
       </p>
       <Notice message={error} />
       {!status && !error ? <Loading /> : null}
@@ -530,11 +531,14 @@ function ResendCard() {
               </p>
             ))
           ) : (
-            <p>No sending domains are configured in Resend.</p>
+            <p>No sending domains are configured in Mailgun.</p>
           )}
           {status.hasMore && (
-            <small>More domains are available in the Resend dashboard.</small>
+            <small>More domains are available in the Mailgun dashboard.</small>
           )}
+          <small>
+            Webhook URL: <code>/api/webhooks/mailgun</code>
+          </small>
           <Button variant="secondary" busy={busy} onClick={() => void check()}>
             <RefreshCw size={16} /> Check again
           </Button>
@@ -543,9 +547,10 @@ function ResendCard() {
         <div className="connected-details">
           {status && (
             <p>
-              Create a Resend Full access API key, then set{" "}
-              <code>RESEND_API_KEY</code> in your local and Vercel environment
-              variables.
+              Create a Mailgun Developer API key, then set{" "}
+              <code>MAILGUN_API_KEY</code> and{" "}
+              <code>MAILGUN_WEBHOOK_SIGNING_KEY</code> in your local and Vercel
+              environment variables.
             </p>
           )}
           <Button variant="secondary" busy={busy} onClick={() => void check()}>

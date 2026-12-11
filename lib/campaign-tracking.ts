@@ -576,7 +576,7 @@ export function safeRedirectUrl(raw: string | null | undefined): string | null {
 }
 
 const DYNAMIC_FUNRAISIN_URL_PATTERN =
-  /^\{\{\{?\s*contact\.FunraisinFundraisingUrl\s*\}?\}\}$/;
+  /^(?:\{\{\{?\s*contact\.FunraisinFundraisingUrl\s*\}?\}\}|%recipient\.FunraisinFundraisingUrl%)$/;
 
 export function instrumentCampaignHtml(
   html: string,
@@ -608,6 +608,7 @@ export function instrumentCampaignHtml(
         } else if (
           rawHref &&
           !rawHref.includes("{{") &&
+          !rawHref.includes("%recipient.") &&
           !rawHref.startsWith(`${origin}/manage-email-preferences`) &&
           !rawHref.startsWith(`${origin}/api/t/`)
         ) {

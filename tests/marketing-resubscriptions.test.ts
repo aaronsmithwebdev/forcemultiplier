@@ -41,6 +41,7 @@ function matches(row: any, where: any): boolean {
       : actual === value;
   });
 }
+
 function setup(t: TestContext) {
   const env = { ...process.env };
   t.after(() => {
@@ -48,8 +49,8 @@ function setup(t: TestContext) {
   });
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   process.env.CRON_SECRET = "test-only";
-  process.env.RESEND_WEBHOOK_SECRET = `whsec_${Buffer.from("test-only-signing-secret").toString("base64")}`;
-  process.env.RESEND_API_KEY = "test-only-resend";
+  process.env.MAILGUN_WEBHOOK_SIGNING_KEY = "mailgun-test-signing-key-123456";
+  process.env.MAILGUN_API_KEY = "test-only-mailgun";
   const now = Date.now();
   const state: any = {
     sync: {
@@ -62,7 +63,6 @@ function setup(t: TestContext) {
       error: null,
       leaseUntil: null,
     },
-    workspace: { id: "workspace", resendCleanupLeaseUntil: null },
     legacy: null,
     account: {
       externalId: "org-1",
@@ -75,7 +75,7 @@ function setup(t: TestContext) {
     block: {
       email: "person@example.org",
       kind: "global_unsubscribe",
-      source: "resend",
+      source: "mailgun",
       occurredAt: new Date(now - 7200000),
       createdAt: new Date(now - 7200000),
       revision: 0,
@@ -89,31 +89,29 @@ function setup(t: TestContext) {
       HasOptedOutOfEmail: true,
       LastModifiedDate: new Date(now - 7200000).toISOString(),
     },
-    contact: {
-      id: "resend-1",
-      email: "person@example.org",
-      unsubscribed: true,
-    },
+    mailgunUnsubscribed: true,
     providerBlock: false,
     duplicate: false,
     sfFailure: false,
-    resendFailure: false,
+    mailgunFailure: false,
     finalRace: false,
     requests: [] as { path: string; method: string; body?: any }[],
     hook: (_path: string, _method: string) => {},
   };
-  for (const [model, field] of [
-    [db.salesforceSuppressionSync, "sync"],
-    [db.workspaceSettings, "workspace"],
-  ] as const) {
-    mock(t, model, "findUnique", async () => ({ ...state[field] }));
-    mock(t, model, "updateMany", async ({ where, data }: any) => {
-      if (!matches(state[field], where)) return { count: 0 };
-      Object.assign(state[field], data);
+
+  mock(t, db.salesforceSuppressionSync, "findUnique", async () => ({
+    ...state.sync,
+  }));
+  mock(
+    t,
+    db.salesforceSuppressionSync,
+    "updateMany",
+    async ({ where, data }: any) => {
+      if (!matches(state.sync, where)) return { count: 0 };
+      Object.assign(state.sync, data);
       return { count: 1 };
-    });
-  }
-  mock(t, db.workspaceSettings, "upsert", async () => state.workspace);
+    },
+  );
   mock(t, db.unsubscribeSync, "findUnique", async () => state.legacy);
   mock(t, db.connection, "findUnique", async () => ({ ...state.account }));
   mock(
@@ -210,7 +208,6 @@ function setup(t: TestContext) {
     if (Array.isArray(operation)) return Promise.all(operation);
     const before = structuredClone({
       sync: state.sync,
-      workspace: state.workspace,
       block: state.block,
       jobs: state.jobs,
       events: state.events,
@@ -248,29 +245,35 @@ function setup(t: TestContext) {
       state.sf.HasOptedOutOfEmail = false;
       return new Response(null, { status: 204 });
     }
-    if (path.startsWith("/suppressions/"))
-      return Response.json(state.providerBlock ? { origin: "complaint" } : {}, {
-        status: state.providerBlock ? 200 : 404,
+    if (path === "/v4/domains")
+      return Response.json({
+        total_count: 2,
+        items: [
+          { name: "news.example.org", state: "active", is_disabled: false },
+          { name: "service.example.org", state: "active", is_disabled: false },
+        ],
       });
-    if (path === "/contacts" && method === "POST") {
-      assert.equal(body.unsubscribed, true);
-      state.contact = { id: "recreated", ...body };
-      return Response.json({ id: "recreated" });
+    if (path.includes("/bounces/") || path.includes("/complaints/")) {
+      return Response.json(
+        state.providerBlock ? { address: "person@example.org" } : {},
+        { status: state.providerBlock ? 200 : 404 },
+      );
     }
-    if (path.startsWith("/contacts/")) {
-      if (method === "PATCH") {
-        assert.deepEqual(body, { unsubscribed: false });
-        state.contact.unsubscribed = false;
-        if (state.resendFailure)
+    if (path.includes("/unsubscribes/")) {
+      if (method === "DELETE") {
+        state.mailgunUnsubscribed = false;
+        if (state.mailgunFailure)
           throw new Error("Response lost after provider accepted write");
-        return Response.json({ id: state.contact.id });
+        return Response.json({ message: "Unsubscribe removed" });
       }
-      return Response.json(state.contact ?? {}, {
-        status: state.contact ? 200 : 404,
-      });
+      return Response.json(
+        state.mailgunUnsubscribed ? { address: "person@example.org" } : {},
+        { status: state.mailgunUnsubscribed ? 200 : 404 },
+      );
     }
     throw new Error(`Unexpected network request ${url}`);
   });
+
   const input = marketingResubscriptionInput.parse({
     id: randomUUID(),
     email: " Person@Example.org ",
@@ -285,7 +288,7 @@ function setup(t: TestContext) {
   return { state, input, create, writes };
 }
 
-test("explicit consent reconciles both providers, retains evidence and supersedes old outbound retries", async (t) => {
+test("explicit consent reconciles Salesforce and Mailgun, retains evidence and supersedes old outbound retries", async (t) => {
   const { state, create, writes } = setup(t);
   state.events.push({
     email: state.block.email,
@@ -299,10 +302,9 @@ test("explicit consent reconciles both providers, retains evidence and supersede
   assert.equal(state.events[0].status, "superseded");
   assert.equal(result.createdBy, "staff-1");
   assert.equal(result.scope, "all_workspace_marketing");
-  assert.equal((result as any).previousSuppression.source, "resend");
+  assert.equal((result as any).previousSuppression.source, "mailgun");
   assert.equal("resendKeyHash" in result, false);
   assert.equal(state.sync.leaseUntil, null);
-  assert.equal(state.workspace.resendCleanupLeaseUntil, null);
 });
 
 test("a repeated HTTP request never repeats consent writes", async (t) => {
@@ -312,9 +314,9 @@ test("a repeated HTTP request never repeats consent writes", async (t) => {
   assert.equal(writes().length, 2);
 });
 
-test("lost Resend response keeps the local block; verification can finish without replaying writes", async (t) => {
+test("lost Mailgun response keeps the local block; verification can finish without replaying writes", async (t) => {
   const { state, input, create, writes } = setup(t);
-  state.resendFailure = true;
+  state.mailgunFailure = true;
   assert.equal((await create()).status, "needs_review");
   assert.ok(state.block);
   assert.equal((await create()).status, "needs_review");
@@ -325,7 +327,7 @@ test("lost Resend response keeps the local block; verification can finish withou
   assert.equal(writes().length, 2);
 });
 
-test("Salesforce conditional-write conflict leaves the address blocked and never opts Resend in", async (t) => {
+test("Salesforce conditional-write conflict leaves the address blocked and never clears Mailgun unsubscribe", async (t) => {
   const { state, input, create, writes } = setup(t);
   state.sfFailure = true;
   assert.equal((await create()).status, "needs_review");
@@ -335,7 +337,7 @@ test("Salesforce conditional-write conflict leaves the address blocked and never
     "needs_review",
   );
   assert.equal(writes().length, 1);
-  assert.equal(state.contact.unsubscribed, true);
+  assert.equal(state.mailgunUnsubscribed, true);
 });
 
 for (const [name, change] of [
@@ -358,7 +360,7 @@ for (const [name, change] of [
     },
   ],
   [
-    "Resend delivery suppression",
+    "Mailgun delivery suppression",
     (s: any) => {
       s.providerBlock = true;
     },
@@ -410,7 +412,7 @@ test("an unsubscribe arriving during reconciliation wins even when the row alrea
   assert.equal((await create()).status, "needs_review");
   assert.ok(state.block);
   assert.equal(writes().length, 1);
-  assert.equal(state.contact.unsubscribed, true);
+  assert.equal(state.mailgunUnsubscribed, true);
   assert.equal(
     (await verifyMarketingResubscription(input.id)).status,
     "needs_review",
@@ -424,29 +426,15 @@ test("an unsubscribe between the final check and delete cannot be cleared", asyn
   assert.ok(state.block);
 });
 
-test("a changed provider identity prevents release after a partial result", async (t) => {
+test("a rotated Mailgun API key prevents release after a partial result", async (t) => {
   const { state, input, create } = setup(t);
-  state.resendFailure = true;
+  state.mailgunFailure = true;
   await create();
-  state.contact.id = "replacement-contact";
-  assert.equal(
-    (await verifyMarketingResubscription(input.id)).status,
-    "needs_review",
-  );
-  assert.ok(state.block);
-  process.env.RESEND_API_KEY = "different-key";
+  process.env.MAILGUN_API_KEY = "different-key";
   const result = await verifyMarketingResubscription(input.id);
   assert.equal(result.status, "needs_review");
   assert.match(result.error!, /key changed/);
-});
-
-test("contacts removed by retention are recreated blocked before explicit opt-in", async (t) => {
-  const { state, create, writes } = setup(t);
-  state.contact = null;
-  assert.equal((await create()).status, "completed");
-  assert.equal(state.block, null);
-  assert.equal(writes()[0].body.unsubscribed, true);
-  assert.equal(writes().length, 3);
+  assert.ok(state.block);
 });
 
 test("an old consent request cannot be reused for a later unsubscribe", async (t) => {
@@ -455,7 +443,7 @@ test("an old consent request cannot be reused for a later unsubscribe", async (t
   state.block = {
     email: input.email,
     kind: "global_unsubscribe",
-    source: "resend",
+    source: "mailgun",
     revision: 0,
     createdAt: new Date(),
   };
@@ -471,14 +459,10 @@ test("an old consent request cannot be reused for a later unsubscribe", async (t
   assert.ok(state.block);
 });
 
-test("active sync and cleanup leases prevent overlapping resubscription work", async (t) => {
+test("active sync lease prevents overlapping resubscription work", async (t) => {
   const { state, create, writes } = setup(t);
   state.sync.leaseUntil = new Date(Date.now() + 60000);
   await assert.rejects(create(), /sync is busy/);
-  state.sync.leaseUntil = null;
-  state.workspace.resendCleanupLeaseUntil = new Date(Date.now() + 60000);
-  await assert.rejects(create(), /cleanup is busy/);
-  assert.equal(state.sync.leaseUntil, null);
   assert.equal(state.jobs.length, 0);
   assert.equal(writes().length, 0);
 });
@@ -509,17 +493,16 @@ test("invalid evidence, future consent and narrower scope are rejected", () => {
 test("a later explicit request can restore consent after a second unsubscribe", async (t) => {
   const { state, input, create, writes } = setup(t);
   assert.equal((await create()).status, "completed");
-  // Place the earlier completed request and second opt-out in the past.
   state.jobs[0].createdAt = new Date(Date.now() - 120000);
   state.block = {
     email: input.email,
     kind: "global_unsubscribe",
-    source: "resend",
+    source: "mailgun",
     revision: 1,
     createdAt: new Date(Date.now() - 60000),
     occurredAt: new Date(Date.now() - 60000),
   };
-  state.contact.unsubscribed = true;
+  state.mailgunUnsubscribed = true;
   state.sf.HasOptedOutOfEmail = true;
   state.sf.LastModifiedDate = new Date(Date.now() - 60000).toISOString();
   const next = {
@@ -537,7 +520,7 @@ test("a later explicit request can restore consent after a second unsubscribe", 
 test("provider flags already clear still require audited evidence but need no writes", async (t) => {
   const { state, create, writes } = setup(t);
   state.sf.HasOptedOutOfEmail = false;
-  state.contact.unsubscribed = false;
+  state.mailgunUnsubscribed = false;
   assert.equal((await create()).status, "completed");
   assert.equal(writes().length, 0);
 });
@@ -545,10 +528,10 @@ test("provider flags already clear still require audited evidence but need no wr
 test("newer unsubscribe events, account changes and lease loss during provider work keep the block", async (t) => {
   const { state, create } = setup(t);
   state.hook = (path: string) => {
-    if (path.startsWith("/suppressions/")) {
+    if (path.includes("/bounces/")) {
       state.events.push({
         email: state.block.email,
-        direction: "resend_to_forcemultiplier",
+        direction: "mailgun_to_forcemultiplier",
         occurredAt: new Date(),
         recordedAt: new Date(),
       });
@@ -558,7 +541,7 @@ test("newer unsubscribe events, account changes and lease loss during provider w
   };
   assert.equal((await create()).status, "needs_review");
   assert.ok(state.block);
-  assert.ok(state.sync.leaseUntil); // A previous owner must not release the new owner's lease.
+  assert.ok(state.sync.leaseUntil);
 });
 
 test("preflight failures can resume with the original evidence; attempted writes cannot", async (t) => {
@@ -582,7 +565,7 @@ test("preflight failures can resume with the original evidence; attempted writes
 
 test("an ambiguous write is never repeated through the preflight retry endpoint", async (t) => {
   const { state, input, create, writes } = setup(t);
-  state.resendFailure = true;
+  state.mailgunFailure = true;
   assert.equal((await create()).status, "needs_review");
   await assert.rejects(
     retryMarketingResubscription(input.id),

@@ -8,11 +8,12 @@ import { connection, providerRequest, SF_VERSION } from "./providers";
 import { hash } from "./security";
 import { quote, sfId } from "./soql";
 import {
-  assertNoResendSuppression,
-  createBlockedResendContact,
-  getResendContact,
-  resubscribeResendContact,
-} from "./resend";
+  assertNoMailgunDeliverySuppression,
+  deleteMailgunUnsubscribe,
+  getMailgunUnsubscribe,
+  mailgunStatus,
+  marketingDomainsFrom,
+} from "./mailgun";
 
 export const marketingResubscriptionInput = z.object({
   id: z.uuid(),
@@ -40,56 +41,32 @@ export function marketingResubscriptionState() {
   });
 }
 
-// ponytail: serialize staff-assisted requests with existing sync/cleanup leases;
+// ponytail: serialize staff-assisted requests with the Salesforce opt-out sync lease;
 // move to fenced per-contact jobs if resubscription volume requires concurrency.
 async function withConsentLease<T>(
   operation: (guard: () => Promise<void>) => Promise<T>,
 ) {
   const lease = new Date(Date.now() + 300_000);
-  await db.$transaction(async (tx) => {
-    const sync = await tx.salesforceSuppressionSync.updateMany({
-      where: {
-        id: "salesforce",
-        enabled: true,
-        OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
-      },
-      data: { leaseUntil: lease },
-    });
-    if (!sync.count)
-      throw new AppError(
-        "Consent sync is busy. Try again after it finishes.",
-        409,
-      );
-    await tx.workspaceSettings.upsert({
-      where: { id: "workspace" },
-      create: { id: "workspace" },
-      update: {},
-    });
-    const cleanup = await tx.workspaceSettings.updateMany({
-      where: {
-        id: "workspace",
-        OR: [
-          { resendCleanupLeaseUntil: null },
-          { resendCleanupLeaseUntil: { lt: new Date() } },
-        ],
-      },
-      data: { resendCleanupLeaseUntil: lease },
-    });
-    if (!cleanup.count)
-      throw new AppError(
-        "Contact cleanup is busy. Try again after it finishes.",
-        409,
-      );
+  const sync = await db.salesforceSuppressionSync.updateMany({
+    where: {
+      id: "salesforce",
+      enabled: true,
+      OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+    },
+    data: { leaseUntil: lease },
   });
+  if (!sync.count)
+    throw new AppError(
+      "Consent sync is busy. Try again after it finishes.",
+      409,
+    );
   const guard = async () => {
-    const [sync, cleanup] = await Promise.all([
-      db.salesforceSuppressionSync.findUnique({ where: { id: "salesforce" } }),
-      db.workspaceSettings.findUnique({ where: { id: "workspace" } }),
-    ]);
+    const current = await db.salesforceSuppressionSync.findUnique({
+      where: { id: "salesforce" },
+    });
     if (
       lease.getTime() - Date.now() < 35_000 ||
-      sync?.leaseUntil?.getTime() !== lease.getTime() ||
-      cleanup?.resendCleanupLeaseUntil?.getTime() !== lease.getTime()
+      current?.leaseUntil?.getTime() !== lease.getTime()
     )
       throw new AppError(
         "Consent processing lease expired. The address remains blocked; verify the result before continuing.",
@@ -99,16 +76,10 @@ async function withConsentLease<T>(
   try {
     return await operation(guard);
   } finally {
-    await db.$transaction([
-      db.salesforceSuppressionSync.updateMany({
-        where: { id: "salesforce", leaseUntil: lease },
-        data: { leaseUntil: null },
-      }),
-      db.workspaceSettings.updateMany({
-        where: { id: "workspace", resendCleanupLeaseUntil: lease },
-        data: { resendCleanupLeaseUntil: null },
-      }),
-    ]);
+    await db.salesforceSuppressionSync.updateMany({
+      where: { id: "salesforce", leaseUntil: lease },
+      data: { leaseUntil: null },
+    });
   }
 }
 
@@ -182,10 +153,10 @@ async function assertContext(
   const account = await connection("salesforce");
   if (
     account.externalId !== job.orgId ||
-    hash(process.env.RESEND_API_KEY?.trim() ?? "") !== job.resendKeyHash
+    hash(process.env.MAILGUN_API_KEY?.trim() ?? "") !== job.resendKeyHash
   )
     throw new AppError(
-      "The connected Salesforce org or Resend key changed. The address remains blocked.",
+      "The connected Salesforce org or Mailgun key changed. The address remains blocked.",
       409,
     );
   await assertLocalConsent(db, job);
@@ -224,16 +195,23 @@ async function salesforceContact(
   };
 }
 
-// Leave room between this workflow's Resend calls for the default API rate limit.
-// Other workers can still exhaust the shared quota; those failures stay blocked.
-async function resendConsentRequest<T>(
-  job: MarketingResubscription,
-  guard: () => Promise<void>,
-  request: () => Promise<T>,
-) {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-  await assertContext(job, guard);
-  return request();
+async function resolveMailgunDomains() {
+  const status = await mailgunStatus();
+  if (!status.configured)
+    throw new AppError(
+      "Configure MAILGUN_API_KEY before restoring consent.",
+      409,
+    );
+  const active = status.domains
+    .filter((item) => item.sending && item.status === "verified")
+    .map((item) => item.name.toLowerCase());
+  const marketing = marketingDomainsFrom(status.domains);
+  if (!marketing.length)
+    throw new AppError(
+      "At least one verified Mailgun sending domain is required.",
+      409,
+    );
+  return { active, marketing };
 }
 
 async function verifyAndRelease(
@@ -242,24 +220,21 @@ async function verifyAndRelease(
 ) {
   await assertContext(job, guard);
   const sf = await salesforceContact(job, guard);
-  const contact = await resendConsentRequest(job, guard, () =>
-    getResendContact(job.email),
-  );
-  if (
-    !job.salesforceId ||
-    sf.HasOptedOutOfEmail ||
-    !contact ||
-    contact.id !== job.resendContactId ||
-    normalizedEmail(contact.email) !== job.email ||
-    contact.unsubscribed
-  )
+  const { active, marketing } = await resolveMailgunDomains();
+  if (!job.salesforceId || sf.HasOptedOutOfEmail)
     throw new AppError(
-      "Salesforce and Resend have not both confirmed subscription for the original contacts. The address remains blocked.",
+      "Salesforce has not confirmed subscription for the original contact. The address remains blocked.",
       409,
     );
-  await resendConsentRequest(job, guard, () =>
-    assertNoResendSuppression(job.email),
-  );
+  await assertNoMailgunDeliverySuppression(job.email, active);
+  for (const domain of marketing) {
+    const unsub = await getMailgunUnsubscribe(job.email, domain);
+    if (unsub !== null)
+      throw new AppError(
+        `Mailgun still lists this address as unsubscribed on ${domain}. The address remains blocked.`,
+        409,
+      );
+  }
   await assertContext(job, guard);
   return db.$transaction(
     async (tx) => {
@@ -333,7 +308,7 @@ export async function createMarketingResubscription(
             scope: input.scope,
             createdBy: userId,
             orgId: account.externalId!,
-            resendKeyHash: hash(process.env.RESEND_API_KEY?.trim() ?? ""),
+            resendKeyHash: hash(process.env.MAILGUN_API_KEY?.trim() ?? ""),
           },
         });
         const block = await tx.suppression.upsert({
@@ -390,31 +365,17 @@ async function reconcile(
   try {
     await assertContext(job, guard);
     const sf = await salesforceContact(job, guard);
-    await resendConsentRequest(job, guard, () =>
-      assertNoResendSuppression(job.email),
-    );
-    let contact = await resendConsentRequest(job, guard, () =>
-      getResendContact(job.email),
-    );
-    if (!contact) {
-      await assertContext(job, guard);
-      await markWriteStarted(job);
-      // Retention may have removed it. Recreate blocked, then explicitly reconcile.
-      contact = await resendConsentRequest(job, guard, () =>
-        createBlockedResendContact(job.email),
-      );
-    }
-    if (normalizedEmail(contact.email) !== job.email)
-      throw new AppError("Resend returned a different contact address.", 409);
+    const { active, marketing } = await resolveMailgunDomains();
+    await assertNoMailgunDeliverySuppression(job.email, active);
     if (sf.HasOptedOutOfEmail && new Date(sf.LastModifiedDate) >= job.consentAt)
       throw new AppError(
         "Salesforce changed this opted-out contact after the recorded consent. Review the change and obtain a new explicit request.",
         409,
       );
-    Object.assign(job, { salesforceId: sf.Id, resendContactId: contact.id });
+    Object.assign(job, { salesforceId: sf.Id });
     await db.marketingResubscription.update({
       where: { id: job.id },
-      data: { salesforceId: sf.Id, resendContactId: contact.id },
+      data: { salesforceId: sf.Id },
     });
     if (sf.HasOptedOutOfEmail) {
       await assertContext(job, guard);
@@ -436,13 +397,13 @@ async function reconcile(
         },
       );
     }
-    if (contact.unsubscribed) {
-      await assertContext(job, guard);
-      await markWriteStarted(job);
-      // Never automatically replay this write after an ambiguous provider result.
-      await resendConsentRequest(job, guard, () =>
-        resubscribeResendContact(contact!.id),
-      );
+    for (const domain of marketing) {
+      const unsub = await getMailgunUnsubscribe(job.email, domain);
+      if (unsub !== null) {
+        await assertContext(job, guard);
+        await markWriteStarted(job);
+        await deleteMailgunUnsubscribe(job.email, domain);
+      }
     }
     return await verifyAndRelease(job, guard);
   } catch (error) {

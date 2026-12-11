@@ -16,7 +16,7 @@ type Settings = {
   serviceNotice: boolean;
   footerId: string | null;
 };
-type ResendDomain = { name: string; status: string; sending: boolean };
+type MailgunDomain = { name: string; status: string; sending: boolean };
 const senders = [
   {
     id: "bloody-long-walk",
@@ -50,7 +50,7 @@ export function CampaignSettings({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [domains, setDomains] = useState<ResendDomain[]>([]);
+  const [domains, setDomains] = useState<MailgunDomain[]>([]);
   const [footers, setFooters] = useState<FooterOption[]>([]);
 
   useEffect(() => {
@@ -61,11 +61,11 @@ export function CampaignSettings({ id }: { id: string }) {
       })
       .catch((cause) => setError(cause.message))
       .finally(() => setLoading(false));
-    api("resend/status")
+    api("mailgun/status")
       .then((status) =>
         setDomains(
           status.domains.filter(
-            (domain: ResendDomain) =>
+            (domain: MailgunDomain) =>
               domain.status === "verified" && domain.sending,
           ),
         ),
@@ -106,9 +106,13 @@ export function CampaignSettings({ id }: { id: string }) {
   }
 
   if (loading) return <Loading />;
-  const fromDomain = values.fromEmail.split("@")[1]?.toLowerCase();
-  const verifiedFrom = domains.some(
-    (domain) => domain.name.toLowerCase() === fromDomain,
+  const fromDomain = values.fromEmail.split("@")[1]?.toLowerCase() ?? "";
+  const verifiedFrom = Boolean(
+    fromDomain &&
+    domains.some((domain) => {
+      const name = domain.name.toLowerCase();
+      return name === fromDomain || name.endsWith(`.${fromDomain}`);
+    }),
   );
   const selectedSender =
     senders.find((sender) => sender.fromEmail === values.fromEmail)?.id || "";
@@ -210,7 +214,7 @@ export function CampaignSettings({ id }: { id: string }) {
             <small>
               {domains.length
                 ? `${verifiedFrom ? "Verified" : "Use a verified domain"}: ${domains.map((domain) => domain.name).join(", ")}`
-                : "No verified sending domain was returned by Resend."}
+                : "No verified sending domain was returned by Mailgun."}
             </small>
           </label>
           <label>

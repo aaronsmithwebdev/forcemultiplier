@@ -9,7 +9,7 @@ import {
   salesforceOptOutRows,
   runSalesforceSuppressionSync,
 } from "../lib/suppressions";
-import { receiveResendWebhook } from "../lib/resend-webhooks";
+import { receiveMailgunWebhook } from "../lib/mailgun-webhooks";
 import { encrypt } from "../lib/security";
 
 function mockMethod(t: any, target: any, name: string, fn: any) {
@@ -68,34 +68,36 @@ test("suppression imports normalize, deduplicate and preserve existing rows", as
   assert.equal(confirmationCleared, true);
 });
 
-test("signed Resend unsubscribe webhooks are immediate and idempotent", async (t) => {
+test("signed Mailgun unsubscribe, complaint, and hard bounce webhooks are immediate and idempotent", async (t) => {
   const now = Date.parse("2026-09-27T04:00:00.000Z");
-  const key = Buffer.from("a secure webhook test key");
-  const secret = `whsec_${key.toString("base64")}`;
-  const payload = JSON.stringify({
-    type: "contact.updated",
-    data: {
-      id: "contact-1",
-      email: " Person@Example.org ",
-      updated_at: "2026-09-27T03:59:59.000Z",
-      unsubscribed: true,
-    },
+  const signingKey = "mailgun-test-signing-key-123456";
+  function makeSigned(eventData: Record<string, unknown>, token = "tok_1") {
+    const timestamp = String(Math.floor(now / 1000));
+    const sig = createHmac("sha256", signingKey)
+      .update(`${timestamp}${token}`)
+      .digest("hex");
+    return JSON.stringify({
+      signature: { timestamp, token, signature: sig },
+      "event-data": eventData,
+    });
+  }
+  const payload = makeSigned({
+    id: "ev_unsub_1",
+    event: "unsubscribed",
+    timestamp: now / 1000 - 1,
+    recipient: " Person@Example.org ",
   });
-  const id = "msg_1";
-  const timestamp = String(now / 1000);
-  const signature = createHmac("sha256", key)
-    .update(`${id}.${timestamp}.${payload}`)
-    .digest("base64");
-  const headers = new Headers({
-    "svix-id": id,
-    "svix-timestamp": timestamp,
-    "svix-signature": `v1,${signature}`,
-  });
-  let suppression: any;
+
+  let createdSuppression: any;
   let event: any;
-  mockMethod(t, db.suppression, "upsert", async (args: any) => {
-    suppression = args;
-    return args.create;
+  mockMethod(t, db.suppression, "findUnique", async () => null);
+  mockMethod(t, db.suppression, "create", async (args: any) => {
+    createdSuppression = args.data;
+    return args.data;
+  });
+  mockMethod(t, db.suppression, "update", async (args: any) => {
+    createdSuppression = { ...createdSuppression, ...args.data };
+    return createdSuppression;
   });
   mockMethod(t, db.suppressionEvent, "createMany", async (args: any) => {
     event = args;
@@ -103,30 +105,65 @@ test("signed Resend unsubscribe webhooks are immediate and idempotent", async (t
   });
   mockMethod(t, db, "$transaction", async (operation: any) => operation(db));
 
-  assert.deepEqual(await receiveResendWebhook(payload, headers, secret, now), {
+  assert.deepEqual(await receiveMailgunWebhook(payload, signingKey, now), {
     received: true,
     suppressed: true,
+    type: "unsubscribed",
   });
-  assert.equal(suppression.create.email, "person@example.org");
-  assert.deepEqual(suppression.update, { revision: { increment: 1 } });
-  assert.equal(event.data[0].dedupeKey, "resend:msg_1");
-  assert.equal(event.data[0].direction, "resend_to_forcemultiplier");
+  assert.equal(createdSuppression.email, "person@example.org");
+  assert.equal(createdSuppression.kind, "global_unsubscribe");
+  assert.equal(event.data[0].dedupeKey, "mailgun:unsub:ev_unsub_1");
+  assert.equal(event.data[0].direction, "mailgun_to_forcemultiplier");
   assert.equal(event.skipDuplicates, true);
+
+  // Permanent hard bounce creates a hard_bounce delivery block
+  const bouncePayload = makeSigned(
+    {
+      id: "ev_bounce_1",
+      event: "failed",
+      severity: "permanent",
+      reason: "bounce",
+      timestamp: now / 1000,
+      recipient: "bounced@example.org",
+      "delivery-status": { message: "550 5.1.1 User unknown" },
+    },
+    "tok_2",
+  );
+  assert.deepEqual(
+    await receiveMailgunWebhook(bouncePayload, signingKey, now),
+    {
+      received: true,
+      matched: false,
+      suppressed: true,
+      type: "failed",
+    },
+  );
+  assert.equal(createdSuppression.email, "bounced@example.org");
+  assert.equal(createdSuppression.kind, "hard_bounce");
+
+  // Duplicate webhook is ignored cleanly
   mockMethod(t, db.suppressionEvent, "createMany", async () => ({ count: 0 }));
-  mockMethod(t, db.suppression, "upsert", async () => {
+  mockMethod(t, db.suppression, "create", async () => {
     throw new Error("Duplicate webhook must not suppress again");
   });
-  assert.deepEqual(await receiveResendWebhook(payload, headers, secret, now), {
+  assert.deepEqual(await receiveMailgunWebhook(payload, signingKey, now), {
     received: true,
     suppressed: false,
+    type: "unsubscribed",
   });
+
+  // Tampered signature or stale timestamp is rejected
   await assert.rejects(
-    receiveResendWebhook(`${payload} `, headers, secret, now),
-    /Invalid Resend webhook/,
+    receiveMailgunWebhook(
+      payload.replace("tok_1", "tok_tampered"),
+      signingKey,
+      now,
+    ),
+    /Invalid Mailgun webhook/,
   );
   await assert.rejects(
-    receiveResendWebhook(payload, headers, secret, now + 301_000),
-    /Invalid Resend webhook/,
+    receiveMailgunWebhook(payload, signingKey, now + 301_000),
+    /Invalid Mailgun webhook/,
   );
 });
 

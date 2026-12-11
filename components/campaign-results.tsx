@@ -460,7 +460,7 @@ export function CampaignResults({ id }: { id: string }) {
                 {summary.delivered > 0
                   ? `${summary.delivered.toLocaleString()} delivered (${fmtPercent(summary.deliveryRate ?? 0)})`
                   : data.send.status === "sent"
-                    ? "Submitted to Resend"
+                    ? "Submitted to Mailgun"
                     : `Status: ${data.send.status}`}
               </p>
             </article>
@@ -525,7 +525,7 @@ export function CampaignResults({ id }: { id: string }) {
               </div>
               {!data.trackingHealth.hasDeliveryWebhooks && (
                 <small className="results-kpi-note">
-                  Enable Resend email.delivered / email.bounced webhooks for
+                  Enable Mailgun delivered / permanent failure webhooks for
                   delivery status
                 </small>
               )}
@@ -842,12 +842,11 @@ export function CampaignResults({ id }: { id: string }) {
 
                 <div className="results-protection-footer">
                   <small>
-                    Tip: Disable Resend&apos;s built-in domain open/click
-                    rewriting to avoid double redirects, and enable Resend
-                    webhooks for <code>email.delivered</code>,{" "}
-                    <code>email.bounced</code>, <code>email.complained</code>,
-                    and <code>contact.updated</code> on{" "}
-                    <code>/api/webhooks/resend</code>.
+                    Tip: Enable Mailgun webhooks for <code>Delivered</code>,{" "}
+                    <code>Permanent Failure</code>,{" "}
+                    <code>Temporary Failure</code>, <code>Spam Complaints</code>
+                    , and <code>Unsubscribes</code> on{" "}
+                    <code>/api/webhooks/mailgun</code> for both sending domains.
                   </small>
                   <Button
                     variant="secondary"

@@ -4,10 +4,16 @@ import { db } from "./db";
 import { normalizedEmail } from "./email";
 import { AppError } from "./errors";
 import { appUrl, decrypt, encrypt } from "./security";
-import { attributeCampaignUnsubscribe } from "./resend-webhooks";
+import { attributeCampaignUnsubscribe } from "./mailgun-webhooks";
 
 export function preferenceUrl(email: string) {
   return `${appUrl()}/manage-email-preferences?token=${encodeURIComponent(encrypt(email))}`;
+}
+
+export function oneClickUnsubscribeUrl(email: string, sendId?: string) {
+  const params = new URLSearchParams({ token: encrypt(email) });
+  if (sendId) params.set("s", sendId);
+  return `${appUrl()}/api/email-preferences/one-click?${params.toString()}`;
 }
 
 export function preferenceEmail(token: string) {
@@ -158,20 +164,33 @@ export async function setCategoryPreferences(
   return subscriberPreferences(email);
 }
 
-export async function unsubscribeAll(email: string) {
+export async function unsubscribeAll(
+  email: string,
+  sendId?: string | null,
+  source: "preference_center" | "one_click_unsubscribe" = "preference_center",
+) {
+  const now = new Date();
   await db.$transaction(async (tx) => {
-    const now = new Date();
-    await tx.suppression.upsert({
+    const existing = await tx.suppression.findUnique({
       where: { email },
-      create: { email, source: "preference_center", occurredAt: now },
-      update: { revision: { increment: 1 } },
+      select: { kind: true },
     });
+    if (!existing) {
+      await tx.suppression.create({
+        data: { email, source, occurredAt: now },
+      });
+    } else {
+      await tx.suppression.update({
+        where: { email },
+        data: { revision: { increment: 1 } },
+      });
+    }
     await tx.suppressionEvent.create({
       data: {
         dedupeKey: `preferences:${randomUUID()}`,
         email,
         direction: "subscriber_to_forcemultiplier",
-        source: "preference_center",
+        source,
         occurredAt: now,
         recordedAt: now,
       },
@@ -180,7 +199,7 @@ export async function unsubscribeAll(email: string) {
       data: { email, source: "subscriber_unsubscribe_all" },
     });
   });
-  await attributeCampaignUnsubscribe(email, new Date());
+  await attributeCampaignUnsubscribe(email, now, sendId);
   return subscriberPreferences(email);
 }
 

@@ -116,7 +116,7 @@ export function convertConstantContactMergeTags(input: string) {
           const fallback = defaultFallback ?? "";
           const replacement = `${before}${formatConvertedTag(mapped, fallback)}${after}`;
           notes.push(
-            `Converted Constant Contact conditional greeting to "${replacement.trim()}" because Resend broadcasts use a fallback word instead of IF/ELSE blocks (click the merge tag to change "${fallback || "the fallback"}").`,
+            `Converted Constant Contact conditional greeting to "${replacement.trim()}" because email campaigns use a fallback word instead of IF/ELSE blocks (click the merge tag to change "${fallback || "the fallback"}").`,
           );
           return replacement;
         }

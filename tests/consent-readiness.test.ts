@@ -24,9 +24,10 @@ function setup(t: TestContext) {
   t.after(() => {
     process.env = env;
   });
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   process.env.CRON_SECRET = "test-cron";
-  process.env.RESEND_WEBHOOK_SECRET = `whsec_${Buffer.from("review-only-signing-key").toString("base64")}`;
-  process.env.RESEND_API_KEY = "test-resend";
+  process.env.MAILGUN_WEBHOOK_SIGNING_KEY = "mailgun-test-signing-key-123456";
+  process.env.MAILGUN_API_KEY = "test-mailgun";
   mock(t, Date, "now", () => now);
   mock(t, globalThis, "fetch", () => {
     throw new Error("Unexpected provider call");
@@ -68,7 +69,7 @@ test("readiness uses completed consent coverage, not audience age or a running s
   sync.cursor = new Date(now - 15 * 60000);
   assert.equal((await marketingConsentReadiness(["old-run"])).ready, true);
   sync.cursor = new Date(now - 15 * 60000 - 1);
-  sync.lastCompletedAt = new Date(now); // Finishing an old baseline is not fresh coverage.
+  sync.lastCompletedAt = new Date(now);
   assert.match(
     (await marketingConsentReadiness(["old-run"])).reason!,
     /15 minutes/,
@@ -88,8 +89,8 @@ test("readiness blocks incomplete, unhealthy or unverified consent sources", asy
     [account, "tokens", null, /Connect Salesforce/],
     [account, "externalId", null, /Connect Salesforce/],
     [process.env, "CRON_SECRET", "", /scheduled/],
-    [process.env, "RESEND_WEBHOOK_SECRET", "", /webhook/],
-    [process.env, "RESEND_WEBHOOK_SECRET", "whsec_bad", /webhook/],
+    [process.env, "MAILGUN_WEBHOOK_SIGNING_KEY", "", /webhook/],
+    [process.env, "MAILGUN_WEBHOOK_SIGNING_KEY", "short", /webhook/],
     [runs[0], "orgId", "other-org", /Selected snapshots/],
     [runs[0], "status", "running", /Selected snapshots/],
     [runs[0].audience, "sourceType", "unknown-source", /Other sources/],
@@ -133,7 +134,7 @@ test("initial marketing submission is rejected before provider calls or job crea
     subject: "Test",
     fromName: "Test",
     fromEmail: "test@example.org",
-    replyToEmail: "test@example.org",
+    replyToEmail: "reply@example.org",
     footer: { content },
     serviceNotice: false,
     preferenceCategoryId: "",
@@ -165,17 +166,17 @@ function sending(t: TestContext, status: string, serviceNotice = false) {
     refreshBeforeSend: false,
     manualExclusions: [],
     exclusionRules: { conjunction: "AND", items: [] },
-    broadcastId: "broadcast-1",
     scheduledAt: null as Date | null,
-    importId: "import-1",
-    segmentId: "segment-1",
-    leaseUntil: null,
-    error: null,
+    leaseUntil: null as Date | null,
+    error: null as string | null,
     content,
     footerContent: content,
     subject: "Test",
     fromName: "Test",
     fromEmail: "test@example.org",
+    replyToEmail: "reply@example.org",
+    preferenceCategoryId: "",
+    preferenceExclusionIds: [],
   };
   mock(t, db.campaignSend, "findUnique", async () => send);
   mock(t, db.campaignSend, "updateMany", async ({ data }: any) => {
@@ -186,11 +187,22 @@ function sending(t: TestContext, status: string, serviceNotice = false) {
     Object.assign(send, data);
     return send;
   });
-  mock(t, db, "$queryRaw", async () => [{ count: 0n }]);
+  mock(t, db, "$queryRaw", async () => []);
   mock(t, db, "$transaction", async (ops: any[]) => Promise.all(ops));
   mock(t, db.campaignRecipient, "updateMany", async () => ({ count: 1 }));
+  mock(t, db.campaignLink, "createMany", async () => ({ count: 0 }));
   mock(t, db.campaign, "update", async () => ({}));
   return send;
+}
+
+function mailgunDomainsResponse() {
+  return Response.json({
+    total_count: 2,
+    items: [
+      { name: "news.example.org", state: "active", is_disabled: false },
+      { name: "service.example.org", state: "active", is_disabled: false },
+    ],
+  });
 }
 
 for (const { label, force, ageHours, scheduled } of [
@@ -279,8 +291,8 @@ test("scheduled audience refresh waits until three hours before sending", async 
   assert.equal(send.leaseUntil, null);
 });
 
-for (const stage of ["pending", "importing", "ready"]) {
-  test(`${stage} campaign waits without provider work and retains its stage`, async (t) => {
+for (const stage of ["pending", "sending"]) {
+  test(`${stage} campaign waits without provider work and retains its stage when consent is stale`, async (t) => {
     const { sync } = setup(t);
     sync.cursor = new Date(now - 16 * 60000);
     const send = sending(t, stage);
@@ -291,68 +303,125 @@ for (const stage of ["pending", "importing", "ready"]) {
   });
 }
 
-test("a waiting broadcast resumes once consent is fresh and sends exactly once", async (t) => {
-  const { sync } = setup(t);
-  sync.enabled = false;
-  const send = sending(t, "ready");
-  await campaignSendStep(send.id);
-  sync.enabled = true;
-  mock(t, Date, "now", () => now + 61000);
-  let submissions = 0;
-  mock(t, globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
-    submissions++;
-    return Response.json({ id: "broadcast-1" });
-  });
-  await campaignSendStep(send.id);
-  await campaignSendStep(send.id);
-  assert.equal(send.status, "sent");
-  assert.equal(submissions, 1);
-});
-
-test("scheduled campaign waits locally, then checks consent and sends once", async (t) => {
+test("scheduled campaign waits locally, checks consent, then transitions to sending and dispatches via Mailgun", async (t) => {
   setup(t);
   const send = sending(t, "waiting");
   send.scheduledAt = new Date("2030-12-05T22:00:00Z");
   await campaignSendStep(send.id);
   assert.equal(send.status, "waiting");
   send.scheduledAt = new Date("2026-01-01T00:00:00Z");
-  let submissions = 0;
-  mock(t, globalThis, "fetch", async (url: string, init: RequestInit) => {
-    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
-    assert.deepEqual(JSON.parse(String(init.body)), {});
-    submissions++;
-    return Response.json({ id: "broadcast-1" });
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "sending");
+
+  const stored = [
+    {
+      sendId: send.id,
+      email: "a@example.org",
+      name: "Ada",
+      trackingKey: "trk_a",
+      status: "selected",
+      data: {},
+    },
+  ];
+  mock(t, db.campaignRecipient, "findMany", async () =>
+    stored.filter((r) => r.status === "selected"),
+  );
+  mock(t, db.campaignRecipient, "updateMany", async ({ where, data }: any) => {
+    for (const row of stored) {
+      if (!where.email || where.email.in.includes(row.email))
+        Object.assign(row, data);
+    }
+    return { count: 1 };
+  });
+  let batchCalls = 0;
+  mock(t, globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/v4/domains")) return mailgunDomainsResponse();
+    assert.equal(url, "https://api.mailgun.net/v3/news.example.org/messages");
+    const form = init?.body as FormData;
+    assert.equal(
+      form.get("h:List-Unsubscribe-Post"),
+      "List-Unsubscribe=One-Click",
+    );
+    batchCalls++;
+    return Response.json({ id: "<mg-1@news.example.org>" });
   });
   await campaignSendStep(send.id);
   assert.equal(send.status, "sent");
-  assert.equal(submissions, 1);
+  assert.equal(batchCalls, 1);
 });
 
-test("the cron worker picks a due campaign without a staff request", async (t) => {
+test("late opt-outs are skipped per batch instead of aborting the whole campaign", async (t) => {
   setup(t);
-  const send = sending(t, "waiting");
-  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
-  mock(t, db.campaignSend, "findFirst", async ({ where }: any) => {
-    assert.equal(where.status, "waiting");
-    return send;
+  const send = sending(t, "sending");
+  const stored = [
+    {
+      sendId: send.id,
+      email: "keep@example.org",
+      name: "Keep",
+      trackingKey: "trk_keep",
+      status: "selected",
+      data: {},
+    },
+    {
+      sendId: send.id,
+      email: "unsub@example.org",
+      name: "Unsub",
+      trackingKey: "trk_unsub",
+      status: "selected",
+      data: {},
+    },
+  ];
+  mock(t, db.campaignRecipient, "findMany", async () =>
+    stored.filter((r) => r.status === "selected"),
+  );
+  mock(t, db.campaignRecipient, "updateMany", async ({ where, data }: any) => {
+    for (const row of stored) {
+      if (where.email?.in?.includes(row.email)) Object.assign(row, data);
+    }
+    return { count: 1 };
   });
+  mock(t, db, "$queryRaw", async () => [{ email: "unsub@example.org" }]);
+  let sentTo: string[] = [];
+  mock(t, globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/v4/domains")) return mailgunDomainsResponse();
+    const form = init?.body as FormData;
+    sentTo = form.getAll("to").map(String);
+    return Response.json({ id: "<mg-2@news.example.org>" });
+  });
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "sent");
+  assert.deepEqual(sentTo, ["keep@example.org"]);
+  assert.equal(stored[0]!.status, "submitted");
+  assert.equal(stored[1]!.status, "suppressed");
+});
+
+test("transient Mailgun 429 rate limits retry automatically instead of stranding in review", async (t) => {
+  setup(t);
+  const send = sending(t, "sending");
+  const stored = [
+    {
+      sendId: send.id,
+      email: "a@example.org",
+      name: "Ada",
+      trackingKey: "trk_a",
+      status: "selected",
+      data: {},
+    },
+  ];
+  mock(t, db.campaignRecipient, "findMany", async () =>
+    stored.filter((r) => r.status === "selected"),
+  );
   mock(t, globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
-    return Response.json({ id: "broadcast-1" });
+    if (url.includes("/v4/domains")) return mailgunDomainsResponse();
+    return new Response(JSON.stringify({ message: "Too many requests" }), {
+      status: 429,
+      headers: { "retry-after": "15" },
+    });
   });
-  await campaignSendStep();
-  assert.equal(send.status, "sent");
-});
-
-test("a Salesforce unsubscribe before the planned send prevents submission", async (t) => {
-  setup(t);
-  const send = sending(t, "waiting");
-  send.scheduledAt = new Date("2026-01-01T00:00:00Z");
-  mock(t, db, "$queryRaw", async () => [{ count: 1n }]);
   await campaignSendStep(send.id);
-  assert.equal(send.status, "failed");
-  assert.match(send.error!, /suppressed after preparation/);
+  assert.equal(send.status, "sending");
+  assert.match(send.error!, /Retrying remaining batches automatically/);
+  assert.equal(send.leaseUntil?.getTime(), now + 15_000);
 });
 
 test("scheduled sending waits for an opt-out scan that covers the planned time", async (t) => {
@@ -363,12 +432,8 @@ test("scheduled sending waits for an opt-out scan that covers the planned time",
   assert.equal(send.status, "waiting");
   assert.match(send.error!, /scan covering the planned send time/);
   sync.cursor = new Date(now);
-  mock(t, globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1/send");
-    return Response.json({ id: "broadcast-1" });
-  });
   await campaignSendStep(send.id);
-  assert.equal(send.status, "sent");
+  assert.equal(send.status, "sending");
 });
 
 test("a delayed scheduled campaign stops if its audience snapshot expires", async (t) => {
@@ -391,7 +456,7 @@ test("a delayed scheduled campaign stops if its audience snapshot expires", asyn
   assert.match(send.error!, /snapshots became stale/);
 });
 
-test("waiting campaign can be canceled without contacting Resend", async (t) => {
+test("waiting campaign can be canceled without contacting Mailgun", async (t) => {
   setup(t);
   const send = sending(t, "waiting");
   send.scheduledAt = new Date("2030-12-05T22:00:00Z");
@@ -399,22 +464,9 @@ test("waiting campaign can be canceled without contacting Resend", async (t) => 
   assert.equal(send.status, "canceled");
 });
 
-test("scheduled broadcast becomes sent when Resend completes it", async (t) => {
-  setup(t);
-  const send = sending(t, "scheduled");
-  Object.assign(send, { scheduledAt: new Date("2026-10-06T02:00:00Z") });
-  mock(t, globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://api.resend.com/broadcasts/broadcast-1");
-    return Response.json({ status: "sent" });
-  });
-  await campaignSendStep(send.id);
-  assert.equal(send.status, "sent");
-});
-
-test("healthy marketing proceeds through import and broadcast without Salesforce calls", async (t) => {
+test("healthy marketing proceeds from pending to sending and dispatches via Mailgun news domain", async (t) => {
   setup(t);
   const send = sending(t, "pending");
-  Object.assign(send, { segmentId: null, importId: null, broadcastId: null });
   const recipient = {
     email: "test@example.org",
     name: "Test",
@@ -426,89 +478,92 @@ test("healthy marketing proceeds through import and broadcast without Salesforce
     audienceExcluded: false,
     fieldExcluded: false,
     manuallyExcluded: false,
+    categoryMissing: false,
+    preferenceExcluded: false,
+    data: {},
   };
   const stored: any[] = [];
   mock(t, db, "$queryRaw", async () =>
-    send.status === "pending" ? [recipient] : [{ count: 0n }],
+    send.status === "pending" ? [recipient] : [],
   );
   mock(t, db.campaignRecipient, "createMany", async ({ data }: any) => {
-    stored.push(...data);
+    stored.push(...data.map((row: any) => ({ ...row, status: "selected" })));
     return { count: data.length };
   });
-  mock(t, db.campaignRecipient, "findMany", async () => stored);
-  mock(t, db.campaign, "findUniqueOrThrow", async () => ({
-    name: "Test campaign",
-  }));
+  mock(t, db.campaignRecipient, "findMany", async () =>
+    stored.filter((r) => r.status === "selected"),
+  );
+  mock(t, db.campaignRecipient, "updateMany", async ({ where, data }: any) => {
+    for (const row of stored) {
+      if (where.email?.in?.includes(row.email)) Object.assign(row, data);
+    }
+    return { count: 1 };
+  });
   const requests: string[] = [];
   mock(t, globalThis, "fetch", async (url: string) => {
-    assert.equal(new URL(url).host, "api.resend.com");
-    const path = new URL(url).pathname;
-    requests.push(path);
-    if (path === "/segments") return Response.json({ id: "segment-1" });
-    if (path === "/contacts/imports") return Response.json({ id: "import-1" });
-    if (path === "/contacts/imports/import-1")
-      return Response.json({ status: "completed", counts: { failed: 0 } });
-    if (path === "/broadcasts" || path === "/broadcasts/broadcast-1/send")
-      return Response.json({ id: "broadcast-1" });
-    assert.fail(`Unexpected request: ${path}`);
+    const parsed = new URL(url);
+    assert.equal(parsed.host, "api.mailgun.net");
+    requests.push(parsed.pathname);
+    if (parsed.pathname === "/v4/domains") return mailgunDomainsResponse();
+    if (parsed.pathname === "/v3/news.example.org/messages")
+      return Response.json({ id: "<mg-3@news.example.org>" });
+    assert.fail(`Unexpected request: ${parsed.pathname}`);
   });
   await campaignSendStep(send.id);
-  assert.equal(send.status, "importing");
-  await campaignSendStep(send.id);
-  assert.equal(send.status, "ready");
+  assert.equal(send.status, "sending");
   await campaignSendStep(send.id);
   assert.equal(send.status, "sent");
   assert.equal(stored.length, 1);
-  assert.deepEqual(requests, [
-    "/segments",
-    "/contacts/imports",
-    "/contacts/imports/import-1",
-    "/broadcasts",
-    "/broadcasts/broadcast-1/send",
-  ]);
-});
-
-test("final consent check notices changes during the suppression query", async (t) => {
-  const { sync } = setup(t);
-  const send = sending(t, "ready");
-  mock(t, db, "$queryRaw", async () => {
-    sync.enabled = false;
-    return [{ count: 0n }];
-  });
-  await campaignSendStep(send.id);
-  assert.equal(send.status, "ready");
-  assert.match(send.error!, /Waiting for consent/);
-});
-
-test("new recipient suppressions still stop the campaign after consent recovers", async (t) => {
-  setup(t);
-  const send = sending(t, "ready");
-  mock(t, db, "$queryRaw", async () => [{ count: 1n }]);
-  await campaignSendStep(send.id);
-  assert.equal(send.status, "failed");
-  assert.match(send.error!, /suppressed after preparation/);
+  assert.deepEqual(requests, ["/v4/domains", "/v3/news.example.org/messages"]);
 });
 
 test("consent metadata outages defer a campaign without implying provider submission", async (t) => {
   setup(t);
-  const send = sending(t, "ready");
+  const send = sending(t, "sending");
   mock(t, db.salesforceSuppressionSync, "findUnique", async () => {
     throw new Error("database unavailable");
   });
   await campaignSendStep(send.id);
-  assert.equal(send.status, "ready");
+  assert.equal(send.status, "sending");
   assert.match(send.error!, /Waiting for consent/);
 });
 
-test("service notices do not depend on the marketing readiness gate", async (t) => {
+test("service notices do not depend on the marketing readiness gate and route via service domain", async (t) => {
   setup(t);
   const send = sending(t, "sending", true);
   mock(t, db.salesforceSuppressionSync, "findUnique", async () => {
     assert.fail("Marketing consent was read");
   });
-  mock(t, db.campaignRecipient, "findMany", async () => []);
+  const stored = [
+    {
+      sendId: send.id,
+      email: "optedout@example.org",
+      name: "Sam",
+      trackingKey: "trk_1",
+      status: "selected",
+      data: {},
+    },
+  ];
+  mock(t, db.campaignRecipient, "findMany", async () =>
+    stored.filter((r) => r.status === "selected"),
+  );
+  mock(t, db.campaignRecipient, "updateMany", async ({ where, data }: any) => {
+    for (const row of stored) {
+      if (where.email?.in?.includes(row.email)) Object.assign(row, data);
+    }
+    return { count: 1 };
+  });
+  let usedDomain = "";
+  mock(t, globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/v4/domains")) return mailgunDomainsResponse();
+    usedDomain = new URL(url).pathname;
+    const form = init?.body as FormData;
+    assert.equal(form.get("h:List-Unsubscribe"), null);
+    return Response.json({ id: "<svc-1@service.example.org>" });
+  });
   await campaignSendStep(send.id);
   assert.equal(send.status, "sent");
+  assert.equal(usedDomain, "/v3/service.example.org/messages");
 });
 
 test("baseline confirmation records the actor and is bound to the connected org", async (t) => {

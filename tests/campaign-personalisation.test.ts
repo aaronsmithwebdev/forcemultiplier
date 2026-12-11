@@ -8,7 +8,7 @@ import {
   saveAndPreviewCampaignAudience,
   startCampaignSend,
 } from "../lib/campaign-sends";
-import { sendResendTestHtml } from "../lib/campaign-email";
+import { sendMailgunTestHtml } from "../lib/campaign-email";
 
 const content: TemplateContent = {
   blocks: [
@@ -211,11 +211,11 @@ test("an inherited exclusion without a completed pull blocks campaign preview", 
 });
 
 test("a send freezes inherited email exclusions with the selected exclusions", async (t) => {
-  const originalKey = process.env.RESEND_API_KEY;
-  process.env.RESEND_API_KEY = "test-key";
+  const originalKey = process.env.MAILGUN_API_KEY;
+  process.env.MAILGUN_API_KEY = "test-key";
   t.after(() => {
-    if (originalKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = originalKey;
+    if (originalKey === undefined) delete process.env.MAILGUN_API_KEY;
+    else process.env.MAILGUN_API_KEY = originalKey;
   });
   mock(t, db.campaign, "findUnique", async () => ({
     id: "campaign-1",
@@ -244,11 +244,12 @@ test("a send freezes inherited email exclusions with the selected exclusions", a
   );
   mock(t, globalThis, "fetch", async () =>
     Response.json({
-      data: [
+      total_count: 1,
+      items: [
         {
-          name: "example.org",
-          status: "verified",
-          capabilities: { sending: "enabled" },
+          name: "service.example.org",
+          state: "active",
+          is_disabled: false,
         },
       ],
     }),
@@ -415,15 +416,23 @@ test("personalised test copies use the tester destination with the sampled perso
     emails: ["sam@example.org"],
     content,
   });
-  const request = (async (_url: unknown, options: RequestInit) => {
-    const payload = JSON.parse(String(options.body));
-    assert.deepEqual(payload.to, ["author@example.org"]);
-    assert.match(payload.html, /Hello Sam/);
-    assert.match(payload.html, /fundraisers\/sam\/autumn/);
-    assert.equal(payload.subject, "[TEST] Autumn Walk");
+  const request = (async (url: unknown, options: RequestInit) => {
+    if (String(url).includes("/domains")) {
+      return Response.json({
+        total_count: 1,
+        items: [
+          { name: "service.example.org", state: "active", is_disabled: false },
+        ],
+      });
+    }
+    const form = options.body as FormData;
+    assert.equal(form.get("to"), "author@example.org");
+    assert.match(String(form.get("html")), /Hello Sam/);
+    assert.match(String(form.get("html")), /fundraisers\/sam\/autumn/);
+    assert.equal(form.get("subject"), "[TEST] Autumn Walk");
     return Response.json({ id: "test-1" });
   }) as typeof fetch;
-  await sendResendTestHtml(
+  await sendMailgunTestHtml(
     {
       subject: "Autumn Walk",
       fromName: "Team",

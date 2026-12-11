@@ -11,28 +11,27 @@ import type { TemplateContent } from "@templatical/types";
 import type { QueryFilter, QueryGroup } from "./query-builder";
 import { buildContactQuery } from "./query-builder";
 import { db } from "./db";
-import { AppError, publicError } from "./errors";
+import { AppError, publicError, transientError } from "./errors";
 import { renderCampaignHtml } from "./campaign-email";
 import { normalizeFooterContent } from "./email-footers";
 import { marketingConsentReadiness } from "./consent-readiness";
 import { startPull } from "./audiences";
-import { preferenceUrl, validatePreferenceCategories } from "./preferences";
+import {
+  oneClickUnsubscribeUrl,
+  preferenceUrl,
+  validatePreferenceCategories,
+} from "./preferences";
 import {
   instrumentCampaignHtml,
   persistCampaignLinks,
   recipientTrackingKey,
 } from "./campaign-tracking";
 import {
-  resendStatus,
-  createResendBroadcast,
-  createResendContactImport,
-  createResendSegment,
-  cancelResendBroadcast,
-  getResendBroadcast,
-  getResendContactImport,
-  sendResendBatch,
-  sendResendBroadcast,
-} from "./resend";
+  MailgunRateLimitError,
+  mailgunStatus,
+  resolveMailgunSendingDomain,
+  sendMailgunBatch,
+} from "./mailgun";
 
 export type AudienceSelection = {
   audienceIds: string[];
@@ -60,7 +59,31 @@ type RecipientRow = {
   preferenceExcluded: boolean;
 };
 
-const active = ["pending", "importing", "ready", "sending"];
+type SummaryCounts = {
+  source: number;
+  duplicates: number;
+  optedOut: number;
+  excluded: number;
+  fieldExcluded: number;
+  manuallyExcluded: number;
+  suppressed: number;
+  deliveryBlocked: number;
+  categoryMissing: number;
+  preferenceExcluded: number;
+  marketingOptOutsIncluded: number;
+  recipients: number;
+};
+
+export type MailgunMergeSlot = {
+  key: string;
+  field: string;
+  fallback: string;
+};
+
+const active = ["pending", "sending"];
+const MAILGUN_BATCH_SIZE = 500;
+const SEND_LOOP_BUDGET_MS = 45_000;
+const SEND_LEASE_MS = 120_000;
 
 export function uniqueEmails(values: string[]) {
   return [...new Set(values.map((value) => value.trim().toLowerCase()))].filter(
@@ -68,13 +91,11 @@ export function uniqueEmails(values: string[]) {
   );
 }
 
-const RESEND_BROADCAST_FIELDS: Readonly<Record<string, string>> = {
-  FirstName: "contact.first_name",
-  LastName: "contact.last_name",
-  Email: "contact.email",
-  ...Object.fromEntries(
-    FUNRAISIN_FIELDS.map((field) => [field, `contact.${field}`]),
-  ),
+const SUPPORTED_MERGE_FIELDS: Readonly<Record<string, string>> = {
+  FirstName: "first_name",
+  LastName: "last_name",
+  Email: "email",
+  ...Object.fromEntries(FUNRAISIN_FIELDS.map((field) => [field, field])),
 };
 
 function assertNoLeftoverConstantContactTags(html: string) {
@@ -84,48 +105,6 @@ function assertNoLeftoverConstantContactTags(html: string) {
       `This email still contains unconverted Constant Contact merge tags (${leftover.slice(0, 3).join(", ")}). Replace them with Mito News merge tags like {{contact.FirstName|there}} before sending.`,
       409,
     );
-}
-
-export function prepareBroadcastHtml(html: string) {
-  assertNoLeftoverConstantContactTags(html);
-  const unsupported: string[] = [];
-  let prepared = html
-    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "{{{contact.preference_url}}}")
-    .replace(
-      CONTACT_MERGE_TAG_PATTERN,
-      (full, field: string, rawFallback?: string) => {
-        const resendField = RESEND_BROADCAST_FIELDS[field];
-        if (!resendField) {
-          unsupported.push(field);
-          return full;
-        }
-        const parsed = parseMergeTagFallback(rawFallback);
-        if (parsed.invalidReason) throw new AppError(parsed.invalidReason, 409);
-        const fallback = effectiveContactMergeTagFallback(field, parsed);
-        return fallback
-          ? `{{{${resendField}|${escapeHtml(fallback)}}}}`
-          : `{{{${resendField}}}}`;
-      },
-    );
-  if (unsupported.length)
-    throw new AppError(
-      `This campaign uses merge fields that are not ready for broadcast: ${[...new Set(unsupported)].join(", ")}. Remove them or use FirstName, LastName, and Email.`,
-      409,
-    );
-  if (!prepared.includes("RESEND_UNSUBSCRIBE_URL")) {
-    const footer =
-      '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{RESEND_UNSUBSCRIBE_URL}}}">Unsubscribe from all directly</a></p>';
-    prepared = prepared.includes("</body>")
-      ? prepared.replace("</body>", `${footer}</body>`)
-      : `${prepared}${footer}`;
-  }
-  if (prepared.includes("{{{contact.preference_url}}}")) return prepared;
-  const preferences =
-    '<p style="font-size:12px;color:#666;text-align:center"><a href="{{{contact.preference_url}}}">Manage email preferences or unsubscribe</a></p>';
-  prepared = prepared.includes("</body>")
-    ? prepared.replace("</body>", `${preferences}</body>`)
-    : `${prepared}${preferences}`;
-  return prepared;
 }
 
 function escapeHtml(value: string) {
@@ -140,6 +119,125 @@ function escapeHtml(value: string) {
         "'": "&#39;",
       })[character]!,
   );
+}
+
+export function prepareMailgunHtml(
+  html: string,
+  options: { serviceNotice: boolean },
+): { html: string; slots: MailgunMergeSlot[] } {
+  assertNoLeftoverConstantContactTags(html);
+  if (options.serviceNotice && /\{\{\s*unsubscribe_url\s*\}\}/.test(html))
+    throw new AppError(
+      "Service notices cannot contain an unsubscribe link. Remove the unsubscribe merge tag before sending.",
+      409,
+    );
+
+  const unsupported: string[] = [];
+  const slots: MailgunMergeSlot[] = [];
+  const slotByPair = new Map<string, string>();
+  const usedKeys = new Set<string>([
+    "tracking_id",
+    "preference_url",
+    "one_click_unsubscribe_url",
+  ]);
+
+  let prepared = html
+    .replace(/\{\{\s*unsubscribe_url\s*\}\}/g, "%recipient.preference_url%")
+    .replace(
+      CONTACT_MERGE_TAG_PATTERN,
+      (full, field: string, rawFallback?: string) => {
+        const baseKey = SUPPORTED_MERGE_FIELDS[field];
+        if (!baseKey) {
+          unsupported.push(field);
+          return full;
+        }
+        const parsed = parseMergeTagFallback(rawFallback);
+        if (parsed.invalidReason) throw new AppError(parsed.invalidReason, 409);
+        const fallback = effectiveContactMergeTagFallback(field, parsed) ?? "";
+        const pairKey = `${field}\0${fallback}`;
+        let key = slotByPair.get(pairKey);
+        if (!key) {
+          key = baseKey;
+          let suffix = 2;
+          while (usedKeys.has(key)) {
+            key = `${baseKey}_${suffix++}`;
+          }
+          usedKeys.add(key);
+          slotByPair.set(pairKey, key);
+          slots.push({ key, field, fallback });
+        }
+        return `%recipient.${key}%`;
+      },
+    );
+
+  if (unsupported.length)
+    throw new AppError(
+      `This email uses merge fields that are not ready for delivery: ${[...new Set(unsupported)].join(", ")}. Remove them or use FirstName, LastName, and Email.`,
+      409,
+    );
+
+  if (
+    !options.serviceNotice &&
+    !prepared.includes("%recipient.preference_url%")
+  ) {
+    const preferences =
+      '<p style="font-size:12px;color:#666;text-align:center"><a href="%recipient.preference_url%">Manage email preferences or unsubscribe</a></p>';
+    prepared = prepared.includes("</body>")
+      ? prepared.replace("</body>", `${preferences}</body>`)
+      : `${prepared}${preferences}`;
+  }
+
+  return { html: prepared, slots };
+}
+
+export function prepareBroadcastHtml(html: string) {
+  return prepareMailgunHtml(html, { serviceNotice: false }).html;
+}
+
+export function buildMailgunRecipientVariables(
+  recipient: {
+    email: string;
+    name: string | null;
+    trackingKey?: string | null;
+    data?: unknown;
+  },
+  slots: readonly MailgunMergeSlot[],
+  sendId: string,
+  serviceNotice: boolean,
+): Record<string, string> {
+  const parts = (recipient.name || "").trim().split(/\s+/).filter(Boolean);
+  const baseValues: Record<string, string> = {
+    FirstName: parts[0] || "",
+    LastName: parts.slice(1).join(" "),
+    Email: recipient.email,
+  };
+  const data =
+    recipient.data && typeof recipient.data === "object"
+      ? (recipient.data as Record<string, unknown>)
+      : {};
+  const variables: Record<string, string> = {
+    tracking_id: recipient.trackingKey || recipientTrackingKey(recipient.email),
+  };
+  if (!serviceNotice) {
+    variables.preference_url = preferenceUrl(recipient.email);
+    variables.one_click_unsubscribe_url = oneClickUnsubscribeUrl(
+      recipient.email,
+      sendId,
+    );
+  }
+  for (const slot of slots) {
+    if (slot.field in baseValues) {
+      variables[slot.key] = escapeHtml(baseValues[slot.field] || slot.fallback);
+    } else {
+      const raw = data[slot.field];
+      const value =
+        raw !== null && raw !== undefined && raw !== ""
+          ? String(raw)
+          : slot.fallback;
+      variables[slot.key] = escapeHtml(value);
+    }
+  }
+  return variables;
 }
 
 export function prepareServiceNoticeHtml(
@@ -217,12 +315,16 @@ export function recipientIsEligible(
     row.audienceExcluded ||
     row.fieldExcluded ||
     row.manuallyExcluded ||
-    row.deliveryBlocked ||
-    row.categoryMissing ||
-    row.preferenceExcluded
+    row.deliveryBlocked
   )
     return false;
-  return serviceNotice || (!row.optedOut && !row.suppressed);
+  if (serviceNotice) return true;
+  return (
+    !row.categoryMissing &&
+    !row.preferenceExcluded &&
+    !row.optedOut &&
+    !row.suppressed
+  );
 }
 
 async function resolveRuns(ids: string[], label: string) {
@@ -277,16 +379,15 @@ async function campaignRuns(
   return { audienceIds, exclusionAudienceIds, includeRunIds, excludeRunIds };
 }
 
-export async function recipientRows(
+function recipientBaseCteSql(
   includeRunIds: string[],
   excludeRunIds: string[],
   manual: string[],
   rules: QueryGroup,
-  sample?: { search?: string; emails?: string[]; serviceNotice: boolean },
   preferenceCategoryId: string | null = null,
   preferenceExclusionIds: string[] = [],
+  includePayloadColumns = true,
 ) {
-  if (!includeRunIds.length) return [];
   const excludedRuns = excludeRunIds.length
     ? Prisma.sql`AND x."runId" IN (${Prisma.join(excludeRunIds)})`
     : Prisma.sql`AND FALSE`;
@@ -294,9 +395,19 @@ export async function recipientRows(
     ? Prisma.sql`i.email IN (${Prisma.join(manual)})`
     : Prisma.sql`FALSE`;
   const fieldMatch = campaignExclusionSql(rules);
-  const search = `%${(sample?.search || "").replace(/[\\%_]/g, "\\$&")}%`;
-  return db.$queryRaw<RecipientRow[]>(Prisma.sql`
-    SELECT * FROM (
+  const payloadSelect = includePayloadColumns
+    ? Prisma.sql`,
+        (ARRAY_AGG(m.name ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
+          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS name,
+        (ARRAY_AGG(m.data ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
+          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS data,
+        (ARRAY_AGG(m."salesforceId" ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
+          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS "salesforceId",
+        (ARRAY_AGG(m."personId" ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
+          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS "personId"`
+    : Prisma.empty;
+
+  return Prisma.sql`
     WITH candidates AS (
       SELECT m.*, (p."optedOut" OR EXISTS (SELECT 1 FROM "forcemultiplier"."Person" shared WHERE shared."orgId"=p."orgId" AND shared.email=m."normalizedEmail" AND shared."optedOut" AND shared."mergedIntoId" IS NULL)) AS "currentOptedOut", p.id AS "currentPersonId", (COALESCE(${fieldMatch}, FALSE) OR p.unavailable OR EXISTS (
         SELECT 1 FROM "forcemultiplier"."Person" shared WHERE shared."orgId"=p."orgId"
@@ -308,78 +419,94 @@ export async function recipientRows(
       WHERE m."runId" IN (${Prisma.join(includeRunIds)})
         AND m."normalizedEmail" IS NOT NULL
     ), included AS (
-      SELECT m."normalizedEmail" AS email,
-        (ARRAY_AGG(m.name ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
-          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS name,
-        (ARRAY_AGG(m.data ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
-          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS data,
-        (ARRAY_AGG(m."salesforceId" ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
-          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS "salesforceId",
-        (ARRAY_AGG(m."personId" ORDER BY m."fieldExcluded", (m.data ? 'FunraisinEventName') DESC,
-          array_position(ARRAY[${Prisma.join(includeRunIds)}]::text[], m."runId"), m."salesforceId", m."personId"))[1] AS "personId",
+      SELECT m."normalizedEmail" AS email${payloadSelect},
         COUNT(*) AS "sourceRows",
         BOOL_OR(m."optedOut" OR m."currentOptedOut") AS "optedOut",
         BOOL_AND(m."fieldExcluded") AS "fieldExcluded"
       FROM candidates m
       GROUP BY m."normalizedEmail"
-    )
-    SELECT i.*,
-      EXISTS (
-        SELECT 1 FROM "forcemultiplier"."AudienceMember" x
-        WHERE x."normalizedEmail" = i.email ${excludedRuns}
-      ) AS "audienceExcluded",
-      ${manualMatch} AS "manuallyExcluded",
-      (EXISTS (
-        SELECT 1 FROM "forcemultiplier"."Suppression" s
-        WHERE s.email = i.email AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
-      ) OR EXISTS (
-        SELECT 1 FROM candidates c
-        JOIN "forcemultiplier"."PersonEmail" pe ON pe."personId" = c."currentPersonId"
-        JOIN "forcemultiplier"."Suppression" s ON s.email = pe.email
-        WHERE c."normalizedEmail" = i.email
-          AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
-          AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
-            WHERE consent.email=i.email AND consent.status='completed'
-              AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt")
-      ) OR EXISTS (
-        SELECT 1 FROM "forcemultiplier"."UnsubscribeEvent" u
-        WHERE LOWER(u.email) = i.email
-          AND NOT EXISTS (
-            SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
-            WHERE consent.email = i.email AND consent.status = 'completed'
-              AND consent."consentAt" > u."optOutAt"
-              AND consent."createdAt" > u."discoveredAt"
-          )
-      )) AS suppressed,
-      EXISTS (
-        SELECT 1 FROM "forcemultiplier"."Suppression" s
-        WHERE s.email = i.email
-          AND s.kind NOT IN ('global_unsubscribe', 'marketing_unsubscribe')
-      ) AS "deliveryBlocked",
-      ${
-        preferenceCategoryId
-          ? Prisma.sql`EXISTS (
-        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
-        WHERE cp.email=i.email AND cp."categoryId"=${preferenceCategoryId} AND NOT cp."optedIn"
-      )`
-          : Prisma.sql`FALSE`
-      } AS "categoryMissing",
-      ${
-        preferenceExclusionIds.length
-          ? Prisma.sql`EXISTS (
-        SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
-        WHERE cp.email=i.email AND cp."categoryId" IN (${Prisma.join(preferenceExclusionIds)}) AND cp."optedIn"
-      )`
-          : Prisma.sql`FALSE`
-      } AS "preferenceExcluded"
-    FROM included i
-    ) candidates
+    ), evaluated AS (
+      SELECT i.*,
+        EXISTS (
+          SELECT 1 FROM "forcemultiplier"."AudienceMember" x
+          WHERE x."normalizedEmail" = i.email ${excludedRuns}
+        ) AS "audienceExcluded",
+        ${manualMatch} AS "manuallyExcluded",
+        (EXISTS (
+          SELECT 1 FROM "forcemultiplier"."Suppression" s
+          WHERE s.email = i.email AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
+        ) OR EXISTS (
+          SELECT 1 FROM candidates c
+          JOIN "forcemultiplier"."PersonEmail" pe ON pe."personId" = c."currentPersonId"
+          JOIN "forcemultiplier"."Suppression" s ON s.email = pe.email
+          WHERE c."normalizedEmail" = i.email
+            AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
+            AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
+              WHERE consent.email=i.email AND consent.status='completed'
+                AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt")
+        ) OR EXISTS (
+          SELECT 1 FROM "forcemultiplier"."UnsubscribeEvent" u
+          WHERE LOWER(u.email) = i.email
+            AND NOT EXISTS (
+              SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
+              WHERE consent.email = i.email AND consent.status = 'completed'
+                AND consent."consentAt" > u."optOutAt"
+                AND consent."createdAt" > u."discoveredAt"
+            )
+        )) AS suppressed,
+        EXISTS (
+          SELECT 1 FROM "forcemultiplier"."Suppression" s
+          WHERE s.email = i.email
+            AND s.kind NOT IN ('global_unsubscribe', 'marketing_unsubscribe')
+        ) AS "deliveryBlocked",
+        ${
+          preferenceCategoryId
+            ? Prisma.sql`EXISTS (
+          SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+          WHERE cp.email=i.email AND cp."categoryId"=${preferenceCategoryId} AND NOT cp."optedIn"
+        )`
+            : Prisma.sql`FALSE`
+        } AS "categoryMissing",
+        ${
+          preferenceExclusionIds.length
+            ? Prisma.sql`EXISTS (
+          SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+          WHERE cp.email=i.email AND cp."categoryId" IN (${Prisma.join(preferenceExclusionIds)}) AND cp."optedIn"
+        )`
+            : Prisma.sql`FALSE`
+        } AS "preferenceExcluded"
+      FROM included i
+    )`;
+}
+
+export async function recipientRows(
+  includeRunIds: string[],
+  excludeRunIds: string[],
+  manual: string[],
+  rules: QueryGroup,
+  sample?: { search?: string; emails?: string[]; serviceNotice: boolean },
+  preferenceCategoryId: string | null = null,
+  preferenceExclusionIds: string[] = [],
+) {
+  if (!includeRunIds.length) return [];
+  const search = `%${(sample?.search || "").replace(/[\\%_]/g, "\\$&")}%`;
+  const cte = recipientBaseCteSql(
+    includeRunIds,
+    excludeRunIds,
+    manual,
+    rules,
+    preferenceCategoryId,
+    preferenceExclusionIds,
+    true,
+  );
+  return db.$queryRaw<RecipientRow[]>(Prisma.sql`
+    ${cte}
+    SELECT * FROM evaluated candidates
     ${
       sample
         ? Prisma.sql`WHERE NOT "audienceExcluded" AND NOT "fieldExcluded"
       AND NOT "manuallyExcluded" AND NOT "deliveryBlocked"
-      AND NOT "categoryMissing" AND NOT "preferenceExcluded"
-      AND (${sample.serviceNotice} OR (NOT "optedOut" AND NOT suppressed))
+      AND (${sample.serviceNotice} OR (NOT "categoryMissing" AND NOT "preferenceExcluded" AND NOT "optedOut" AND NOT suppressed))
       AND (email ILIKE ${search} ESCAPE '\\' OR name ILIKE ${search} ESCAPE '\\')
       ${sample.emails?.length ? Prisma.sql`AND email IN (${Prisma.join(sample.emails)})` : Prisma.empty}`
         : Prisma.empty
@@ -389,8 +516,70 @@ export async function recipientRows(
   `);
 }
 
-function summary(rows: RecipientRow[], serviceNotice: boolean) {
-  const counts = {
+type SqlSummaryRow = Record<keyof SummaryCounts, bigint | number>;
+
+export async function recipientSummary(
+  includeRunIds: string[],
+  excludeRunIds: string[],
+  manual: string[],
+  rules: QueryGroup,
+  serviceNotice: boolean,
+  preferenceCategoryId: string | null = null,
+  preferenceExclusionIds: string[] = [],
+): Promise<SummaryCounts> {
+  if (!includeRunIds.length) return summary([], serviceNotice);
+  const cte = recipientBaseCteSql(
+    includeRunIds,
+    excludeRunIds,
+    manual,
+    rules,
+    serviceNotice ? null : preferenceCategoryId,
+    serviceNotice ? [] : preferenceExclusionIds,
+    false,
+  );
+  const rows = await db.$queryRaw<(SqlSummaryRow | RecipientRow)[]>(Prisma.sql`
+    ${cte}
+    SELECT
+      COALESCE(SUM("sourceRows"), 0) AS source,
+      COALESCE(SUM(GREATEST("sourceRows" - 1, 0)), 0) AS duplicates,
+      COUNT(*) FILTER (WHERE "audienceExcluded") AS excluded,
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND "fieldExcluded") AS "fieldExcluded",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND "manuallyExcluded") AS "manuallyExcluded",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND "deliveryBlocked") AS "deliveryBlocked",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND NOT ${serviceNotice} AND "preferenceExcluded") AS "preferenceExcluded",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND NOT ${serviceNotice} AND NOT "preferenceExcluded" AND "categoryMissing") AS "categoryMissing",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND NOT ${serviceNotice} AND NOT "preferenceExcluded" AND NOT "categoryMissing" AND "optedOut") AS "optedOut",
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND NOT ${serviceNotice} AND NOT "preferenceExcluded" AND NOT "categoryMissing" AND NOT "optedOut" AND suppressed) AS suppressed,
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND (${serviceNotice} OR (NOT "preferenceExcluded" AND NOT "categoryMissing" AND NOT "optedOut" AND NOT suppressed))) AS recipients,
+      COUNT(*) FILTER (WHERE NOT "audienceExcluded" AND NOT "fieldExcluded" AND NOT "manuallyExcluded" AND NOT "deliveryBlocked" AND ${serviceNotice} AND ("optedOut" OR suppressed)) AS "marketingOptOutsIncluded"
+    FROM evaluated
+  `);
+  const first = rows[0];
+  if (
+    first &&
+    "recipients" in first &&
+    typeof first.recipients !== "undefined"
+  ) {
+    return {
+      source: Number(first.source ?? 0),
+      duplicates: Number(first.duplicates ?? 0),
+      optedOut: Number(first.optedOut ?? 0),
+      excluded: Number(first.excluded ?? 0),
+      fieldExcluded: Number(first.fieldExcluded ?? 0),
+      manuallyExcluded: Number(first.manuallyExcluded ?? 0),
+      suppressed: Number(first.suppressed ?? 0),
+      deliveryBlocked: Number(first.deliveryBlocked ?? 0),
+      categoryMissing: Number(first.categoryMissing ?? 0),
+      preferenceExcluded: Number(first.preferenceExcluded ?? 0),
+      marketingOptOutsIncluded: Number(first.marketingOptOutsIncluded ?? 0),
+      recipients: Number(first.recipients ?? 0),
+    };
+  }
+  return summary(rows as RecipientRow[], serviceNotice);
+}
+
+function summary(rows: RecipientRow[], serviceNotice: boolean): SummaryCounts {
+  const counts: SummaryCounts = {
     source: 0,
     duplicates: 0,
     optedOut: 0,
@@ -412,8 +601,9 @@ function summary(rows: RecipientRow[], serviceNotice: boolean) {
     else if (row.fieldExcluded) counts.fieldExcluded++;
     else if (row.manuallyExcluded) counts.manuallyExcluded++;
     else if (row.deliveryBlocked) counts.deliveryBlocked++;
-    else if (row.preferenceExcluded) counts.preferenceExcluded++;
-    else if (row.categoryMissing) counts.categoryMissing++;
+    else if (!serviceNotice && row.preferenceExcluded)
+      counts.preferenceExcluded++;
+    else if (!serviceNotice && row.categoryMissing) counts.categoryMissing++;
     else if (!serviceNotice && row.optedOut) counts.optedOut++;
     else if (!serviceNotice && row.suppressed) counts.suppressed++;
     else {
@@ -557,8 +747,8 @@ export async function previewCampaignRecipients(
       uniqueEmails(selection.manualExclusions),
       selection.exclusionRules,
       { search: options.search, emails, serviceNotice: campaign.serviceNotice },
-      selection.preferenceCategoryId ?? null,
-      selection.preferenceExclusionIds ?? [],
+      campaign.serviceNotice ? null : (selection.preferenceCategoryId ?? null),
+      campaign.serviceNotice ? [] : (selection.preferenceExclusionIds ?? []),
     )
   ).filter(
     (row) =>
@@ -715,16 +905,15 @@ export async function saveAndPreviewCampaignAudience(
     select: { serviceNotice: true },
   });
   if (!audienceIds.length) return summary([], campaign.serviceNotice);
-  const rows = await recipientRows(
+  return recipientSummary(
     includeRunIds,
     excludeRunIds,
     manualExclusions,
     selection.exclusionRules,
-    undefined,
+    campaign.serviceNotice,
     selection.preferenceCategoryId ?? null,
     selection.preferenceExclusionIds ?? [],
   );
-  return summary(rows, campaign.serviceNotice);
 }
 
 export async function startCampaignSend(
@@ -760,14 +949,6 @@ export async function startCampaignSend(
   const footerContent = campaign.footer
     ? normalizeFooterContent(campaign.footer.content)
     : null;
-  if (
-    !campaign.serviceNotice &&
-    campaign.replyToEmail.toLowerCase() !== campaign.fromEmail.toLowerCase()
-  )
-    throw new AppError(
-      "Resend Broadcasts reply to the From address. Make Reply-to match From before sending.",
-      409,
-    );
   const { includeRunIds, excludeRunIds, exclusionAudienceIds } =
     await campaignRuns(campaign.audienceIds, campaign.exclusionAudienceIds);
   await validatePreferenceCategories([
@@ -781,18 +962,15 @@ export async function startCampaignSend(
     ]);
     if (!consent.ready) throw new AppError(consent.reason!, 409);
   }
-  const domain = campaign.fromEmail.split("@")[1]?.toLowerCase();
-  const resend = await resendStatus();
-  if (
-    !resend.domains.some(
-      (item: { sending: boolean; status: string; name: string }) =>
-        item.sending &&
-        item.status === "verified" &&
-        item.name.toLowerCase() === domain,
-    )
-  )
+  const mailgun = await mailgunStatus();
+  const sendingDomain = resolveMailgunSendingDomain(
+    campaign.fromEmail,
+    campaign.serviceNotice ? "service" : "marketing",
+    mailgun.domains,
+  );
+  if (!sendingDomain)
     throw new AppError(
-      "The From email must use a verified Resend sending domain.",
+      "The From email must align with a verified Mailgun sending domain.",
       409,
     );
   try {
@@ -806,8 +984,12 @@ export async function startCampaignSend(
         fromEmail: campaign.fromEmail,
         replyToEmail: campaign.replyToEmail,
         serviceNotice: campaign.serviceNotice,
-        preferenceCategoryId: campaign.preferenceCategoryId,
-        preferenceExclusionIds: campaign.preferenceExclusionIds,
+        preferenceCategoryId: campaign.serviceNotice
+          ? null
+          : campaign.preferenceCategoryId,
+        preferenceExclusionIds: campaign.serviceNotice
+          ? []
+          : campaign.preferenceExclusionIds,
         footerName: campaign.footer?.name ?? "No footer",
         footerContent:
           footerContent === null
@@ -833,10 +1015,6 @@ export async function startCampaignSend(
         where: { campaignId },
       });
       if (existing) return existing;
-      throw new AppError(
-        "Another campaign using Funraisin personalisation is preparing. Finish it before starting this campaign.",
-        409,
-      );
     }
     throw error;
   }
@@ -847,58 +1025,26 @@ export async function cancelCampaignSend(campaignId: string) {
   if (
     !send ||
     !send.scheduledAt ||
-    ![
-      "pending",
-      "refreshing",
-      "importing",
-      "ready",
-      "waiting",
-      "scheduled",
-      "queued",
-      "review",
-    ].includes(send.status)
+    !["pending", "refreshing", "waiting"].includes(send.status)
   )
     throw new AppError(
       "This campaign is no longer queued for cancellation.",
       409,
     );
-  if (["scheduled", "queued", "review"].includes(send.status)) {
-    if (!send.broadcastId)
-      throw new AppError("The Resend broadcast is missing.", 409);
-    const broadcast = await getResendBroadcast(send.broadcastId);
-    if (["scheduled", "queued"].includes(broadcast.status))
-      await cancelResendBroadcast(send.broadcastId);
-    else if (!["draft", "canceled"].includes(broadcast.status))
-      throw new AppError(
-        "Resend has already started or completed this broadcast. Check its status in Resend.",
-        409,
-      );
-    await db.campaignSend.updateMany({
-      where: { id: send.id, status: { in: ["scheduled", "queued", "review"] } },
-      data: { status: "canceled", finishedAt: new Date() },
-    });
-  } else {
-    const changed = await db.campaignSend.updateMany({
-      where: {
-        id: send.id,
-        status: {
-          in: ["refreshing", "pending", "importing", "ready", "waiting"],
-        },
-        OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
-      },
-      data: { status: "canceled", finishedAt: new Date() },
-    });
-    if (!changed.count)
-      throw new AppError(
-        "Campaign preparation is in progress. Try cancelling again shortly.",
-        409,
-      );
-  }
+  const changed = await db.campaignSend.updateMany({
+    where: {
+      id: send.id,
+      status: { in: ["refreshing", "pending", "waiting"] },
+      OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
+    },
+    data: { status: "canceled", finishedAt: new Date() },
+  });
+  if (!changed.count)
+    throw new AppError(
+      "Campaign preparation is in progress. Try cancelling again shortly.",
+      409,
+    );
   return db.campaignSend.findUnique({ where: { id: send.id } });
-}
-
-function csvCell(value: string) {
-  return `"${value.replaceAll('"', '""')}"`;
 }
 
 function collectJsonStrings(value: unknown, out: string[] = []): string[] {
@@ -935,55 +1081,65 @@ export function extractFunraisinMergeFields(...sources: unknown[]): {
   return { fields, fallbacks };
 }
 
-export function resendContactImportCsv(
-  recipients: {
-    email: string;
-    name: string | null;
-    salesforceId: string | null;
-    trackingKey?: string | null;
-    data?: unknown;
-  }[],
-  fields: readonly string[] = [],
-  includePreferenceUrl = false,
-  includeTrackingId = false,
-  fieldFallbacks: Readonly<Record<string, string>> = {},
-) {
-  return [
-    [
-      "Email",
-      "First Name",
-      "Last Name",
-      "Salesforce Contact ID",
-      ...fields,
-      ...(includePreferenceUrl ? ["Preference URL"] : []),
-      ...(includeTrackingId ? ["Tracking ID"] : []),
-    ].join(","),
-    ...recipients.map((recipient) => {
-      const parts = (recipient.name || "").trim().split(/\s+/).filter(Boolean);
-      return [
-        recipient.email,
-        parts[0] || "",
-        parts.slice(1).join(" "),
-        recipient.salesforceId || "",
-        ...fields.map((field) => {
-          const raw = (recipient.data as Record<string, unknown> | undefined)?.[
-            field
-          ];
-          const value =
-            raw !== null && raw !== undefined && raw !== ""
-              ? String(raw)
-              : fieldFallbacks[field] || " ";
-          return escapeHtml(value);
-        }),
-        ...(includePreferenceUrl ? [preferenceUrl(recipient.email)] : []),
-        ...(includeTrackingId
-          ? [recipient.trackingKey || recipientTrackingKey(recipient.email)]
-          : []),
-      ]
-        .map(csvCell)
-        .join(",");
-    }),
-  ].join("\n");
+export async function suppressedEmailsInBatch(
+  sendId: string,
+  emails: string[],
+  serviceNotice: boolean,
+): Promise<Set<string>> {
+  if (!emails.length) return new Set();
+  const rows = serviceNotice
+    ? await db.$queryRaw<{ email: string }[]>(Prisma.sql`
+        SELECT r.email
+        FROM "forcemultiplier"."CampaignRecipient" r
+        WHERE r."sendId" = ${sendId}
+          AND r.email IN (${Prisma.join(emails)})
+          AND (EXISTS (
+            SELECT 1 FROM "forcemultiplier"."Person" original
+            JOIN "forcemultiplier"."Person" p ON p.id=COALESCE(original."mergedIntoId",original.id)
+            WHERE original.id=r."personId" AND p.unavailable
+          ) OR EXISTS (
+            SELECT 1 FROM "forcemultiplier"."Suppression" s
+            WHERE s.email = r.email
+              AND s.kind NOT IN ('global_unsubscribe', 'marketing_unsubscribe')
+          ))
+      `)
+    : await db.$queryRaw<{ email: string }[]>(Prisma.sql`
+        SELECT r.email
+        FROM "forcemultiplier"."CampaignRecipient" r
+        JOIN "forcemultiplier"."CampaignSend" send ON send.id=r."sendId"
+        WHERE r."sendId" = ${sendId}
+          AND r.email IN (${Prisma.join(emails)})
+          AND (EXISTS (
+            SELECT 1 FROM "forcemultiplier"."Person" original
+            JOIN "forcemultiplier"."Person" p ON p.id=COALESCE(original."mergedIntoId",original.id)
+            WHERE original.id=r."personId" AND (p.unavailable OR p."optedOut" OR EXISTS (
+              SELECT 1 FROM "forcemultiplier"."PersonEmail" pe JOIN "forcemultiplier"."Suppression" s ON s.email=pe.email
+              WHERE pe."personId"=p.id AND NOT EXISTS (
+                SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent WHERE consent.email=r.email AND consent.status='completed'
+                  AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt"
+              )
+            ))
+          ) OR EXISTS (
+            SELECT 1 FROM "forcemultiplier"."Suppression" s
+            WHERE s.email = r.email
+          ) OR EXISTS (
+            SELECT 1 FROM "forcemultiplier"."UnsubscribeEvent" u
+            WHERE LOWER(u.email) = r.email
+              AND NOT EXISTS (
+                SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
+                WHERE consent.email = r.email AND consent.status = 'completed'
+                  AND consent."consentAt" > u."optOutAt"
+                  AND consent."createdAt" > u."discoveredAt"
+              )
+          ) OR (send."preferenceCategoryId" IS NOT NULL AND send."preferenceCategoryId" <> '' AND EXISTS (
+            SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+            WHERE cp.email=r.email AND cp."categoryId"=send."preferenceCategoryId" AND NOT cp."optedIn"
+          )) OR EXISTS (
+            SELECT 1 FROM "forcemultiplier"."CategoryPreference" cp
+            WHERE cp.email=r.email AND cp."categoryId"=ANY(send."preferenceExclusionIds") AND cp."optedIn"
+          ))
+      `);
+  return new Set(rows.map((row) => row.email));
 }
 
 export async function newlySuppressedCount(sendId: string) {
@@ -1057,51 +1213,7 @@ export async function campaignSendStep(id?: string) {
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
         },
         orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
-      })) ??
-      (await db.campaignSend.findFirst({
-        where: {
-          status: { in: ["scheduled", "queued"] },
-          scheduledAt: { lte: new Date() },
-          OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
-        },
-        orderBy: { updatedAt: "asc" },
       })));
-  if (send && ["scheduled", "queued"].includes(send.status)) {
-    if (!send.broadcastId) return send;
-    const broadcast = await getResendBroadcast(send.broadcastId);
-    if (["sent", "canceled", "draft"].includes(broadcast.status)) {
-      const status =
-        broadcast.status === "draft" ? "canceled" : broadcast.status;
-      await db.$transaction([
-        db.campaignSend.updateMany({
-          where: { id: send.id, status: { in: ["scheduled", "queued"] } },
-          data: { status, finishedAt: new Date(), leaseUntil: null },
-        }),
-        ...(status === "sent"
-          ? [
-              db.campaignRecipient.updateMany({
-                where: { sendId: send.id },
-                data: { status: "submitted" },
-              }),
-              db.campaign.update({
-                where: { id: send.campaignId },
-                data: { status: "sent" },
-              }),
-            ]
-          : []),
-      ]);
-    } else if (broadcast.status === "queued" && send.status !== "queued")
-      await db.campaignSend.updateMany({
-        where: { id: send.id, status: "scheduled" },
-        data: { status: "queued", leaseUntil: new Date(Date.now() + 60_000) },
-      });
-    else
-      await db.campaignSend.updateMany({
-        where: { id: send.id, status: { in: ["scheduled", "queued"] } },
-        data: { leaseUntil: new Date(Date.now() + 60_000) },
-      });
-    return db.campaignSend.findUnique({ where: { id: send.id } });
-  }
   if (
     !send ||
     (!active.includes(send.status) &&
@@ -1113,7 +1225,7 @@ export async function campaignSendStep(id?: string) {
       (!send.scheduledAt || send.scheduledAt > new Date()))
   )
     return send;
-  const lease = new Date(Date.now() + 90_000);
+  const lease = new Date(Date.now() + SEND_LEASE_MS);
   const acquired = await db.campaignSend.updateMany({
     where: {
       id: send.id,
@@ -1157,7 +1269,7 @@ export async function campaignSendStep(id?: string) {
   try {
     if (
       !send.serviceNotice &&
-      !["ready", "waiting", "refreshing"].includes(send.status) &&
+      !["waiting", "refreshing"].includes(send.status) &&
       (await waitForConsent())
     )
       return db.campaignSend.findUnique({ where: { id: send.id } });
@@ -1259,14 +1371,30 @@ export async function campaignSendStep(id?: string) {
       return db.campaignSend.findUnique({ where: { id: send.id } });
     }
     if (send.status === "pending") {
+      const rendered = await renderCampaignHtml(
+        send.content as unknown as TemplateContent,
+        send.footerContent === null
+          ? null
+          : normalizeFooterContent(send.footerContent),
+      );
+      const prepared = prepareMailgunHtml(rendered, {
+        serviceNotice: send.serviceNotice,
+      });
+      const instrumented = instrumentCampaignHtml(
+        prepared.html,
+        send.id,
+        "%recipient.tracking_id%",
+      );
+      await persistCampaignLinks(send.id, instrumented.links);
+
       const rows = await recipientRows(
         send.includeRunIds,
         send.excludeRunIds,
         send.manualExclusions,
         send.exclusionRules as unknown as QueryGroup,
         undefined,
-        send.preferenceCategoryId,
-        send.preferenceExclusionIds,
+        send.serviceNotice ? null : send.preferenceCategoryId,
+        send.serviceNotice ? [] : send.preferenceExclusionIds,
       );
       const counts = summary(rows, send.serviceNotice);
       if (!counts.recipients)
@@ -1274,15 +1402,6 @@ export async function campaignSendStep(id?: string) {
       const eligible = rows.filter((row) =>
         recipientIsEligible(row, send.serviceNotice),
       );
-      if (send.serviceNotice) {
-        const rendered = await renderCampaignHtml(
-          send.content as unknown as TemplateContent,
-          send.footerContent === null
-            ? null
-            : normalizeFooterContent(send.footerContent),
-        );
-        prepareServiceNoticeHtml(rendered, eligible[0]!);
-      }
       for (let offset = 0; offset < eligible.length; offset += 5000)
         await db.campaignRecipient.createMany({
           data: eligible.slice(offset, offset + 5000).map((row) => ({
@@ -1296,73 +1415,107 @@ export async function campaignSendStep(id?: string) {
           })),
           skipDuplicates: true,
         });
-      if (send.serviceNotice)
-        return db.campaignSend.update({
-          where: { id: send.id },
-          data: {
-            status: "sending",
-            counts: counts as unknown as Prisma.InputJsonValue,
-            leaseUntil: null,
-          },
-        });
-      let segmentId = send.segmentId;
-      if (!segmentId) {
-        const campaign = await db.campaign.findUniqueOrThrow({
-          where: { id: send.campaignId },
-          select: { name: true },
-        });
-        segmentId = await createResendSegment(
-          `${campaign.name} · ${send.id.slice(-6)}`,
-        );
-        await db.campaignSend.update({
-          where: { id: send.id },
-          data: {
-            segmentId,
-            counts: counts as unknown as Prisma.InputJsonValue,
-          },
-        });
-      }
-      const recipients = await db.campaignRecipient.findMany({
-        where: { sendId: send.id },
-        orderBy: { email: "asc" },
-      });
-      const { fields, fallbacks } = extractFunraisinMergeFields(
-        send.content,
-        send.footerContent,
-      );
-      const csv = resendContactImportCsv(
-        recipients,
-        fields,
-        true,
-        true,
-        fallbacks,
-      );
-      const importId = await createResendContactImport(
-        segmentId,
-        csv,
-        undefined,
-        undefined,
-        fields,
-        true,
-        true,
-      );
+      const nextStatus =
+        send.scheduledAt && send.scheduledAt > new Date()
+          ? "waiting"
+          : "sending";
       return db.campaignSend.update({
         where: { id: send.id },
         data: {
-          status: "importing",
-          importId,
+          status: nextStatus,
           counts: counts as unknown as Prisma.InputJsonValue,
           leaseUntil: null,
         },
       });
     }
-    if (send.status === "sending") {
-      const recipients = await db.campaignRecipient.findMany({
+    if (send.status === "waiting") {
+      if (!send.serviceNotice && (await waitForConsent()))
+        return db.campaignSend.findUnique({ where: { id: send.id } });
+      const runIds = [
+        ...new Set([...send.includeRunIds, ...send.excludeRunIds]),
+      ];
+      const [settings, runs] = await Promise.all([
+        db.workspaceSettings.findUnique({
+          where: { id: "workspace" },
+          select: { audienceFreshnessDays: true },
+        }),
+        db.pullRun.findMany({
+          where: { id: { in: runIds } },
+          select: { id: true, finishedAt: true },
+        }),
+      ]);
+      const cutoff =
+        Date.now() - (settings?.audienceFreshnessDays ?? 3) * 86_400_000;
+      if (
+        runs.length !== runIds.length ||
+        runs.some((run) => !run.finishedAt || run.finishedAt.getTime() < cutoff)
+      ) {
+        await db.campaignSend.updateMany({
+          where: { id: send.id, leaseUntil: lease },
+          data: {
+            status: "failed",
+            error:
+              "Audience snapshots became stale before submission. Nothing was sent; create a new campaign to rebuild recipients.",
+            leaseUntil: null,
+            finishedAt: new Date(),
+          },
+        });
+        return db.campaignSend.findUnique({ where: { id: send.id } });
+      }
+      await db.campaignSend.updateMany({
+        where: { id: send.id, leaseUntil: lease, status: "waiting" },
+        data: { status: "sending", error: null, leaseUntil: null },
+      });
+      return db.campaignSend.findUnique({ where: { id: send.id } });
+    }
+
+    // status === "sending": loop Mailgun batches of up to 500 recipients within a 45s budget.
+    const mailgun = await mailgunStatus();
+    const sendingDomain = resolveMailgunSendingDomain(
+      send.fromEmail,
+      send.serviceNotice ? "service" : "marketing",
+      mailgun.domains,
+    );
+    if (!sendingDomain)
+      throw new AppError(
+        "The From email must align with a verified Mailgun sending domain.",
+        409,
+      );
+    const rendered = await renderCampaignHtml(
+      send.content as unknown as TemplateContent,
+      send.footerContent === null
+        ? null
+        : normalizeFooterContent(send.footerContent),
+    );
+    const prepared = prepareMailgunHtml(rendered, {
+      serviceNotice: send.serviceNotice,
+    });
+    const instrumented = instrumentCampaignHtml(
+      prepared.html,
+      send.id,
+      "%recipient.tracking_id%",
+    );
+    await persistCampaignLinks(send.id, instrumented.links);
+
+    const deadline = Date.now() + SEND_LOOP_BUDGET_MS;
+    const headers: Record<string, string> | undefined = send.serviceNotice
+      ? undefined
+      : {
+          "List-Unsubscribe": "<%recipient.one_click_unsubscribe_url%>",
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        };
+    const tags = [
+      send.serviceNotice ? "service-notice" : "marketing",
+      `send:${send.id}`,
+    ];
+
+    while (Date.now() < deadline) {
+      const batch = await db.campaignRecipient.findMany({
         where: { sendId: send.id, status: "selected" },
         orderBy: { email: "asc" },
-        take: 100,
+        take: MAILGUN_BATCH_SIZE,
       });
-      if (!recipients.length) {
+      if (!batch.length) {
         await db.$transaction([
           db.campaign.update({
             where: { id: send.campaignId },
@@ -1370,186 +1523,97 @@ export async function campaignSendStep(id?: string) {
           }),
           db.campaignSend.update({
             where: { id: send.id },
-            data: { status: "sent", finishedAt: new Date(), leaseUntil: null },
+            data: {
+              status: "sent",
+              error: null,
+              finishedAt: new Date(),
+              leaseUntil: null,
+            },
           }),
         ]);
         return db.campaignSend.findUnique({ where: { id: send.id } });
       }
-      const rendered = await renderCampaignHtml(
-        send.content as unknown as TemplateContent,
-        send.footerContent === null
-          ? null
-          : normalizeFooterContent(send.footerContent),
-      );
-      const TRACKING_TOKEN_SLOT = "__FM_TRACKING_KEY__";
-      const instrumented = instrumentCampaignHtml(
-        rendered,
+      const blocked = await suppressedEmailsInBatch(
         send.id,
-        TRACKING_TOKEN_SLOT,
+        batch.map((recipient) => recipient.email),
+        send.serviceNotice,
       );
-      await persistCampaignLinks(send.id, instrumented.links);
-      const submitted = await db.campaignRecipient.count({
-        where: { sendId: send.id, status: "submitted" },
-      });
-      const result = await sendResendBatch(
-        recipients.map((recipient) => {
-          const trackingKey =
-            recipient.trackingKey || recipientTrackingKey(recipient.email);
-          return {
-            from: `${send.fromName} <${send.fromEmail}>`,
-            to: [recipient.email],
-            subject: send.subject,
-            html: prepareServiceNoticeHtml(
-              instrumented.html,
-              recipient,
-            ).replaceAll(TRACKING_TOKEN_SLOT, encodeURIComponent(trackingKey)),
-            reply_to: send.replyToEmail,
-          };
-        }),
-        `service-notice/${send.id}/${submitted}`,
-      );
-      await db.$transaction(
-        recipients.map((recipient, index) =>
-          db.campaignRecipient.update({
-            where: {
-              sendId_email: { sendId: send.id, email: recipient.email },
-            },
-            data: {
-              status: "submitted",
-              providerEmailId: result[index]!.id,
-            },
-          }),
-        ),
-      );
-      return db.campaignSend.update({
-        where: { id: send.id },
-        data: { leaseUntil: null },
-      });
-    }
-    if (send.status === "importing") {
-      if (!send.importId || !send.segmentId)
-        throw new AppError("The Resend import state is incomplete.", 409);
-      const contactImport = await getResendContactImport(send.importId);
-      if (["pending", "processing"].includes(String(contactImport.status)))
-        return db.campaignSend.update({
-          where: { id: send.id },
-          data: { leaseUntil: null },
+      if (blocked.size) {
+        await db.campaignRecipient.updateMany({
+          where: {
+            sendId: send.id,
+            email: { in: [...blocked] },
+            status: "selected",
+          },
+          data: { status: "suppressed" },
         });
-      if (
-        contactImport.status !== "completed" ||
-        Number(contactImport.counts?.failed) > 0
-      )
-        throw new AppError(
-          `Resend could not import every recipient${contactImport.counts?.failed ? ` (${contactImport.counts.failed} failed)` : ""}. Nothing was sent.`,
-          409,
-        );
-      const newlySuppressed = await newlySuppressedCount(send.id);
-      if (newlySuppressed)
-        throw new AppError(
-          `${newlySuppressed} recipient${newlySuppressed === 1 ? " was" : "s were"} suppressed while this campaign was preparing. Nothing was sent; create a new campaign to rebuild its recipient set.`,
-          409,
-        );
-      const campaign = await db.campaign.findUniqueOrThrow({
-        where: { id: send.campaignId },
-        select: { name: true },
-      });
-      const rendered = await renderCampaignHtml(
-        send.content as unknown as TemplateContent,
-        send.footerContent === null
-          ? null
-          : normalizeFooterContent(send.footerContent),
+      }
+      const deliverable = batch.filter(
+        (recipient) => !blocked.has(recipient.email),
       );
-      const instrumented = instrumentCampaignHtml(
-        prepareBroadcastHtml(rendered),
-        send.id,
-        "{{{contact.tracking_id}}}",
-      );
-      await persistCampaignLinks(send.id, instrumented.links);
-      const broadcastId = await createResendBroadcast({
-        segmentId: send.segmentId,
-        name: campaign.name,
-        from: `${send.fromName} <${send.fromEmail}>`,
-        subject: send.subject,
-        html: instrumented.html,
-      });
-      return db.campaignSend.update({
-        where: { id: send.id },
-        data: {
-          status: send.scheduledAt ? "waiting" : "ready",
-          broadcastId,
-          leaseUntil: null,
-        },
-      });
+      if (!deliverable.length) continue;
+
+      try {
+        const result = await sendMailgunBatch({
+          domain: sendingDomain,
+          from: `${send.fromName} <${send.fromEmail}>`,
+          subject: send.subject,
+          html: instrumented.html,
+          replyTo: send.replyToEmail,
+          headers,
+          variables: { send_id: send.id },
+          tags,
+          recipients: deliverable.map((recipient) => ({
+            email: recipient.email,
+            variables: buildMailgunRecipientVariables(
+              recipient,
+              prepared.slots,
+              send.id,
+              send.serviceNotice,
+            ),
+          })),
+        });
+        await db.campaignRecipient.updateMany({
+          where: {
+            sendId: send.id,
+            email: { in: deliverable.map((recipient) => recipient.email) },
+            status: "selected",
+          },
+          data: {
+            status: "submitted",
+            providerEmailId: result.id,
+          },
+        });
+      } catch (error) {
+        if (error instanceof MailgunRateLimitError || transientError(error)) {
+          const retryMs =
+            error instanceof MailgunRateLimitError && error.retryAfterSeconds
+              ? Math.min(300, Math.max(5, error.retryAfterSeconds)) * 1000
+              : 30_000;
+          await db.campaignSend.updateMany({
+            where: { id: send.id, leaseUntil: lease },
+            data: {
+              error:
+                "Temporary Mailgun or network issue. Retrying remaining batches automatically.",
+              leaseUntil: new Date(Date.now() + retryMs),
+            },
+          });
+          return db.campaignSend.findUnique({ where: { id: send.id } });
+        }
+        throw error;
+      }
     }
-    if (!send.broadcastId)
-      throw new AppError("The Resend broadcast is missing.", 409);
-    const newlySuppressed = await newlySuppressedCount(send.id);
-    if (newlySuppressed) {
-      await db.campaignSend.updateMany({
-        where: { id: send.id, leaseUntil: lease },
-        data: {
-          status: "failed",
-          error: `${newlySuppressed} recipient${newlySuppressed === 1 ? " was" : "s were"} suppressed after preparation. Nothing was sent; create a new campaign to rebuild its recipient set.`,
-          leaseUntil: null,
-          finishedAt: new Date(),
-        },
-      });
-      return db.campaignSend.findUnique({ where: { id: send.id } });
-    }
-    if (await waitForConsent())
-      return db.campaignSend.findUnique({ where: { id: send.id } });
-    const runIds = [...new Set([...send.includeRunIds, ...send.excludeRunIds])];
-    const [settings, runs] = await Promise.all([
-      db.workspaceSettings.findUnique({
-        where: { id: "workspace" },
-        select: { audienceFreshnessDays: true },
-      }),
-      db.pullRun.findMany({
-        where: { id: { in: runIds } },
-        select: { id: true, finishedAt: true },
-      }),
-    ]);
-    const cutoff =
-      Date.now() - (settings?.audienceFreshnessDays ?? 3) * 86_400_000;
-    if (
-      runs.length !== runIds.length ||
-      runs.some((run) => !run.finishedAt || run.finishedAt.getTime() < cutoff)
-    ) {
-      await db.campaignSend.updateMany({
-        where: { id: send.id, leaseUntil: lease },
-        data: {
-          status: "failed",
-          error:
-            "Audience snapshots became stale before submission. Nothing was sent; create a new campaign to rebuild recipients.",
-          leaseUntil: null,
-          finishedAt: new Date(),
-        },
-      });
-      return db.campaignSend.findUnique({ where: { id: send.id } });
-    }
-    await sendResendBroadcast(send.broadcastId);
-    await db.$transaction([
-      db.campaignRecipient.updateMany({
-        where: { sendId: send.id },
-        data: { status: "submitted" },
-      }),
-      db.campaign.update({
-        where: { id: send.campaignId },
-        data: { status: "sent" },
-      }),
-      db.campaignSend.update({
-        where: { id: send.id },
-        data: { status: "sent", finishedAt: new Date(), leaseUntil: null },
-      }),
-    ]);
+
+    await db.campaignSend.updateMany({
+      where: { id: send.id, leaseUntil: lease },
+      data: { leaseUntil: null },
+    });
     return db.campaignSend.findUnique({ where: { id: send.id } });
   } catch (error) {
     await db.campaignSend.updateMany({
       where: { id: send.id, leaseUntil: lease },
       data: {
-        status: ["ready", "waiting", "sending"].includes(send.status)
-          ? "review"
-          : "failed",
+        status: send.status === "sending" ? "review" : "failed",
         error: publicError(error).error,
         leaseUntil: null,
         finishedAt: new Date(),

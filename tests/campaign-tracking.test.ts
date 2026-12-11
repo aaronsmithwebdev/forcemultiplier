@@ -12,9 +12,8 @@ import {
   recipientTrackingKey,
   recomputeRecipientEngagement,
 } from "../lib/campaign-tracking";
-import { resendContactImportCsv } from "../lib/campaign-sends";
-import { createResendContactImport } from "../lib/resend";
-import { receiveResendWebhook } from "../lib/resend-webhooks";
+import { buildMailgunRecipientVariables } from "../lib/campaign-sends";
+import { receiveMailgunWebhook } from "../lib/mailgun-webhooks";
 
 function withEnv(t: test.TestContext, values: Record<string, string>) {
   const prev = Object.fromEntries(
@@ -335,77 +334,50 @@ test("multi-link burst retroactively reclassifies stealth scanner clicks and Con
   assert.equal(savedUpdate.clickCount, 1);
 });
 
-test("Resend contact import maps Tracking ID property when requested", async (t) => {
+test("Mailgun recipient variables include Tracking ID and Preference URL", async (t) => {
   withEnv(t, {
     APP_ENCRYPTION_KEY: "a".repeat(64),
     APP_URL: "http://localhost:3000",
   });
-  const csv = resendContactImportCsv(
-    [{ email: "sam@example.org", name: "Sam Smith", salesforceId: null }],
+  const vars = buildMailgunRecipientVariables(
+    { email: "sam@example.org", name: "Sam Smith" },
     [],
-    true,
-    true,
+    "send_1",
+    false,
   );
-  assert.match(csv, /Preference URL,Tracking ID/);
-  assert.ok(csv.includes(recipientTrackingKey("sam@example.org")));
-
-  let capturedMap: any;
-  const request = (async (_url: unknown, options?: RequestInit) => {
-    const form = options?.body as FormData;
-    capturedMap = JSON.parse(String(form.get("column_map")));
-    return Response.json({ id: "imp_1" });
-  }) as typeof fetch;
-
-  await createResendContactImport(
-    "seg_1",
-    csv,
-    "re_test",
-    request,
-    [],
-    true,
-    true,
-  );
-  assert.deepEqual(capturedMap.properties.tracking_id, {
-    column: "Tracking ID",
-    type: "string",
-  });
+  assert.equal(vars.tracking_id, recipientTrackingKey("sam@example.org"));
+  assert.match(vars.preference_url, /manage-email-preferences/);
+  assert.match(vars.one_click_unsubscribe_url, /email-preferences\/one-click/);
 });
 
-test("Resend email webhooks update delivery, bounce, and keep unverified provider opens out of human open totals", async (t) => {
-  const key = Buffer.from("0123456789abcdef0123456789abcdef");
-  const secret = `whsec_${key.toString("base64")}`;
+test("Mailgun email webhooks update delivery, permanent bounce + suppression, and keep unverified provider opens out of human open totals", async (t) => {
+  const signingKey = "0123456789abcdef0123456789abcdef";
   const now = Date.parse("2026-12-06T04:00:00.000Z");
 
-  function sign(id: string, body: unknown) {
-    const payload = JSON.stringify(body);
-    const timestamp = String(now / 1000);
-    const sig = createHmac("sha256", key)
-      .update(`${id}.${timestamp}.${payload}`)
-      .digest("base64");
-    return {
-      payload,
-      headers: new Headers({
-        "svix-id": id,
-        "svix-timestamp": timestamp,
-        "svix-signature": `v1,${sig}`,
-      }),
-    };
+  function sign(token: string, eventData: Record<string, unknown>) {
+    const timestamp = String(Math.floor(now / 1000));
+    const sig = createHmac("sha256", signingKey)
+      .update(`${timestamp}${token}`)
+      .digest("hex");
+    return JSON.stringify({
+      signature: { timestamp, token, signature: sig },
+      "event-data": eventData,
+    });
   }
 
-  const originalSendFind = db.campaignSend.findUnique;
   const originalRecipFind = db.campaignRecipient.findUnique;
   const originalRecipUpdate = db.campaignRecipient.update;
   const originalEventCreateMany = db.campaignTrackingEvent.createMany;
   const originalEventFindMany = db.campaignTrackingEvent.findMany;
+  const originalSupEventCreate = db.suppressionEvent.createMany;
+  const originalSupFind = db.suppression.findUnique;
+  const originalSupCreate = db.suppression.create;
+  const originalTx = db.$transaction;
 
   const updates: any[] = [];
   const createdEvents: any[] = [];
+  const createdSuppressions: any[] = [];
 
-  db.campaignSend.findUnique = (async () => ({
-    id: "send_1",
-    finishedAt: new Date("2026-12-06T03:00:00.000Z"),
-    createdAt: new Date("2026-12-06T03:00:00.000Z"),
-  })) as unknown as typeof originalSendFind;
   db.campaignRecipient.findUnique = (async () => ({
     sendId: "send_1",
     email: "donor@example.org",
@@ -414,6 +386,13 @@ test("Resend email webhooks update delivery, bounce, and keep unverified provide
     bouncedAt: null,
     complainedAt: null,
     proxyOpenedAt: null,
+    send: {
+      id: "send_1",
+      campaignId: "camp_1",
+      subject: "Appeal",
+      finishedAt: new Date("2026-12-06T03:00:00.000Z"),
+      createdAt: new Date("2026-12-06T03:00:00.000Z"),
+    },
   })) as unknown as typeof originalRecipFind;
   db.campaignRecipient.update = (async (args: any) => {
     updates.push(args.data);
@@ -429,58 +408,77 @@ test("Resend email webhooks update delivery, bounce, and keep unverified provide
       classification: e.classification,
       occurredAt: e.occurredAt,
     }))) as typeof originalEventFindMany;
+  db.suppressionEvent.createMany = (async () => ({
+    count: 1,
+  })) as unknown as typeof originalSupEventCreate;
+  db.suppression.findUnique = (async () =>
+    null) as unknown as typeof originalSupFind;
+  db.suppression.create = (async (args: any) => {
+    createdSuppressions.push(args.data);
+    return args.data;
+  }) as unknown as typeof originalSupCreate;
+  db.$transaction = (async (fn: any) => fn(db)) as typeof originalTx;
 
   t.after(() => {
-    db.campaignSend.findUnique = originalSendFind;
     db.campaignRecipient.findUnique = originalRecipFind;
     db.campaignRecipient.update = originalRecipUpdate;
     db.campaignTrackingEvent.createMany = originalEventCreateMany;
     db.campaignTrackingEvent.findMany = originalEventFindMany;
+    db.suppressionEvent.createMany = originalSupEventCreate;
+    db.suppression.findUnique = originalSupFind;
+    db.suppression.create = originalSupCreate;
+    db.$transaction = originalTx;
   });
 
-  // 1. email.delivered
-  const deliv = sign("msg_deliv", {
-    type: "email.delivered",
-    created_at: "2026-12-06T03:59:00.000Z",
-    data: {
-      broadcast_id: "bcast_1",
-      email_id: "em_1",
-      to: ["donor@example.org"],
-    },
-  });
-  await receiveResendWebhook(deliv.payload, deliv.headers, secret, now);
+  // 1. delivered
+  await receiveMailgunWebhook(
+    sign("tok_deliv", {
+      id: "ev_deliv",
+      event: "delivered",
+      timestamp: now / 1000 - 60,
+      recipient: "donor@example.org",
+      "user-variables": { send_id: "send_1" },
+    }),
+    signingKey,
+    now,
+  );
   assert.equal(updates[0].status, "delivered");
   assert.ok(updates[0].deliveredAt instanceof Date);
 
-  // 2. email.opened from Resend (lacks UA/IP -> must NOT inflate human openedAt)
-  const opened = sign("msg_open", {
-    type: "email.opened",
-    created_at: "2026-12-06T03:59:30.000Z",
-    data: {
-      broadcast_id: "bcast_1",
-      email_id: "em_1",
-      to: ["donor@example.org"],
-    },
-  });
-  await receiveResendWebhook(opened.payload, opened.headers, secret, now);
+  // 2. opened from Mailgun (lacks verified first-party pixel -> must NOT inflate human openedAt)
+  await receiveMailgunWebhook(
+    sign("tok_open", {
+      id: "ev_open",
+      event: "opened",
+      timestamp: now / 1000 - 30,
+      recipient: "donor@example.org",
+      "user-variables": { send_id: "send_1" },
+    }),
+    signingKey,
+    now,
+  );
   assert.equal(createdEvents[0].classification, "unverified_provider");
-  assert.equal(createdEvents[0].reason, "resend_open_no_ua");
   assert.equal(updates[1].openedAt, null);
   assert.equal(updates[1].proxyOpenCount, 1);
 
-  // 3. email.bounced
-  const bounced = sign("msg_bounce", {
-    type: "email.bounced",
-    created_at: "2026-12-06T03:59:40.000Z",
-    data: {
-      broadcast_id: "bcast_1",
-      email_id: "em_1",
-      to: ["donor@example.org"],
-      bounce: { type: "Permanent", message: "Mailbox does not exist" },
-    },
-  });
-  await receiveResendWebhook(bounced.payload, bounced.headers, secret, now);
+  // 3. permanent failure (hard bounce) updates recipient AND writes local hard_bounce suppression
+  await receiveMailgunWebhook(
+    sign("tok_bounce", {
+      id: "ev_bounce",
+      event: "failed",
+      severity: "permanent",
+      reason: "bounce",
+      timestamp: now / 1000 - 20,
+      recipient: "donor@example.org",
+      "user-variables": { send_id: "send_1" },
+      "delivery-status": { message: "Mailbox does not exist" },
+    }),
+    signingKey,
+    now,
+  );
   assert.equal(updates[2].status, "bounced");
   assert.equal(updates[2].bounceType, "Permanent");
   assert.equal(updates[2].bounceDetail, "Mailbox does not exist");
+  assert.equal(createdSuppressions[0].email, "donor@example.org");
+  assert.equal(createdSuppressions[0].kind, "hard_bounce");
 });

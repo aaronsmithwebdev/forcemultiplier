@@ -71,6 +71,7 @@ export async function campaignListMetrics(
       COUNT(*) FILTER (WHERE "clickedAt" IS NULL AND "botClickedAt" IS NOT NULL) AS "botOnlyClicked"
     FROM "forcemultiplier"."CampaignRecipient"
     WHERE "sendId" IN (${Prisma.join(uniqueIds)})
+      AND status <> 'suppressed'
     GROUP BY "sendId"
   `);
 
@@ -237,6 +238,7 @@ export async function getCampaignResults(campaignId: string) {
           COALESCE(SUM("botClickCount"), 0) AS "totalBotClicks"
         FROM "forcemultiplier"."CampaignRecipient"
         WHERE "sendId" = ${sendId}
+          AND status <> 'suppressed'
       `),
       db.campaignLink.findMany({
         where: { sendId },
@@ -442,7 +444,10 @@ function recipientWhere(
   search: string,
   linkEmails?: string[] | null,
 ): Prisma.CampaignRecipientWhereInput {
-  const where: Prisma.CampaignRecipientWhereInput = { sendId };
+  const where: Prisma.CampaignRecipientWhereInput = {
+    sendId,
+    status: { not: "suppressed" },
+  };
   if (linkEmails !== undefined && linkEmails !== null) {
     where.email = { in: linkEmails };
   }

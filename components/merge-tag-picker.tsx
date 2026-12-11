@@ -479,10 +479,10 @@ export function MergeTagHelp() {
             enter a fallback.
           </li>
           <li>
-            <strong>Broadcast greetings:</strong> Resend broadcasts use a
-            fallback word rather than <code>IF/ELSE</code> blocks — include a
-            fallback word (such as <code>there</code> or <code>friend</code>)
-            and check <strong>Select audience → Preview</strong> before sending.
+            <strong>Campaign greetings:</strong> Email campaigns use a fallback
+            word rather than <code>IF/ELSE</code> blocks — include a fallback
+            word (such as <code>there</code> or <code>friend</code>) and check{" "}
+            <strong>Select audience → Preview</strong> before sending.
           </li>
         </ul>
       </div>

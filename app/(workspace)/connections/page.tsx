@@ -10,7 +10,7 @@ export default async function Page() {
         <Heading title="Connections" />
         <Empty
           title="Admin access required"
-          description="Only workspace admins can manage Salesforce, Constant Contact, Resend, and Funraisin connections."
+          description="Only workspace admins can manage Salesforce, Constant Contact, Mailgun, and Funraisin connections."
         />
       </>
     );

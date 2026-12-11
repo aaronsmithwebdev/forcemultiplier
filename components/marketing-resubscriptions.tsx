@@ -86,7 +86,7 @@ export function MarketingResubscriptions() {
         <h2>Record an explicit request</h2>
         <p>
           This restores consent for all workspace marketing, across brands, in
-          MitoNews, Salesforce and Resend. Record the person's actual request
+          MitoNews, Salesforce and Mailgun. Record the person's actual request
           and retain its evidence. A donation, registration, imported list or
           cleared checkbox is not a resubscription request.
         </p>

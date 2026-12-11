@@ -120,13 +120,12 @@ import {
   runBackgroundDeliveries,
   startDelivery,
 } from "@/lib/deliveries";
-import { resendStatus } from "@/lib/resend";
-import { receiveResendWebhook } from "@/lib/resend-webhooks";
+import { mailgunStatus, resolveMailgunSendingDomain } from "@/lib/mailgun";
+import { receiveMailgunWebhook } from "@/lib/mailgun-webhooks";
 import {
-  resendRetentionState,
-  runResendContactCleanup,
   saveWorkspaceSettings,
-} from "@/lib/resend-retention";
+  workspaceSettingsState,
+} from "@/lib/workspace-settings";
 import {
   archivePreview,
   archiveState,
@@ -201,8 +200,8 @@ import {
 } from "@/lib/campaigns";
 import {
   renderCampaignHtml,
-  sendResendTest,
-  sendResendTestHtml,
+  sendMailgunTest,
+  sendMailgunTestHtml,
 } from "@/lib/campaign-email";
 import {
   campaignAudienceOptions,
@@ -253,11 +252,11 @@ async function handle(
   const method = request.method;
   const params = request.nextUrl.searchParams;
   try {
-    if (key === "webhooks/resend" && method === "POST") {
+    if (key === "webhooks/mailgun" && method === "POST") {
       const payload = await request.text();
-      if (payload.length > 100_000)
-        throw new AppError("Resend webhook is too large.", 413);
-      return json(await receiveResendWebhook(payload, request.headers));
+      if (payload.length > 200_000)
+        throw new AppError("Mailgun webhook is too large.", 413);
+      return json(await receiveMailgunWebhook(payload));
     }
     if (key === "cron/archive" && method === "GET") {
       const secret = process.env.CRON_SECRET;
@@ -311,9 +310,8 @@ async function handle(
         request.headers.get("authorization") !== `Bearer ${secret}`
       )
         throw new AppError("Cron authorization failed.", 401);
-      const [deliveryIssues, resendContacts, appleIpFeed] = await Promise.all([
+      const [deliveryIssues, appleIpFeed] = await Promise.all([
         purgeExpiredDeliveryIssues(),
-        runResendContactCleanup(),
         (async () => {
           try {
             const existing = await db.trackingIpFeed.findUnique({
@@ -331,7 +329,7 @@ async function handle(
           }
         })(),
       ]);
-      return json({ deliveryIssues, resendContacts, appleIpFeed });
+      return json({ deliveryIssues, appleIpFeed });
     }
     if (key === "cron/unsubscribes" && method === "GET") {
       const secret = process.env.CRON_SECRET;
@@ -1085,18 +1083,15 @@ async function handle(
           throw new AppError(
             "Complete and save Send settings before sending a test.",
           );
-        const fromDomain = campaign.fromEmail.split("@")[1]?.toLowerCase();
-        const resend = await resendStatus();
-        if (
-          !resend.domains.some(
-            (domain: { name: string; status: string; sending: boolean }) =>
-              domain.sending &&
-              domain.status === "verified" &&
-              domain.name.toLowerCase() === fromDomain,
-          )
-        )
+        const mailgun = await mailgunStatus();
+        const sendingDomain = resolveMailgunSendingDomain(
+          campaign.fromEmail,
+          "service",
+          mailgun.domains,
+        );
+        if (!sendingDomain)
           throw new AppError(
-            "The From email must use a verified Resend sending domain.",
+            "The From email must align with a verified Mailgun sending domain.",
             409,
           );
         const settings = {
@@ -1111,12 +1106,26 @@ async function handle(
             content,
           });
           return json(
-            await sendResendTestHtml(settings, data.recipient, sample!.html!),
+            await sendMailgunTestHtml(
+              settings,
+              data.recipient,
+              sample!.html!,
+              undefined,
+              undefined,
+              sendingDomain,
+            ),
             201,
           );
         }
         return json(
-          await sendResendTest(settings, data.recipient, content),
+          await sendMailgunTest(
+            settings,
+            data.recipient,
+            content,
+            undefined,
+            undefined,
+            sendingDomain,
+          ),
           201,
         );
       }
@@ -1257,11 +1266,11 @@ async function handle(
         },
       });
     }
-    if (key === "resend/status" && method === "GET")
-      return json(await resendStatus());
+    if (key === "mailgun/status" && method === "GET")
+      return json(await mailgunStatus());
     if (key === "settings" && method === "GET") {
       ensureAdmin(user);
-      return json(await resendRetentionState());
+      return json(await workspaceSettingsState());
     }
     if (key === "settings" && method === "PUT") {
       ensureAdmin(user);
@@ -1273,14 +1282,12 @@ async function handle(
             .max(2048)
             .nullable()
             .optional(),
-          retentionDays: z.number().int().min(1).max(3650),
           audienceFreshnessDays: z.number().int().min(1).max(365),
           timeZone: z.enum(timeZones),
         })
         .parse(await body(request));
       return json(
         await saveWorkspaceSettings(
-          data.retentionDays,
           data.timeZone,
           data.audienceFreshnessDays,
           data.businessName,

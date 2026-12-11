@@ -7,11 +7,11 @@ import {
   type TemplateContent,
 } from "@templatical/types";
 import {
+  mailgunTestPayload,
   renderCampaignHtml,
   renderEmailHtml,
   renderTemplateToMjml,
-  resendTestPayload,
-  sendResendTest,
+  sendMailgunTest,
 } from "../lib/campaign-email";
 import type { SectionBlockWithCustomWidths } from "../lib/column-widths";
 
@@ -44,45 +44,63 @@ const content: TemplateContent = {
   },
 };
 
-test("campaign test email renders Templatical content and sends through Resend", async () => {
-  let sent: Record<string, unknown> | undefined;
+test("campaign test email renders Templatical content and sends through Mailgun", async () => {
+  let sent: FormData | undefined;
   const request = (async (
     url: string | URL | Request,
     options?: RequestInit,
   ) => {
-    assert.equal(url, "https://api.resend.com/emails");
+    if (String(url).includes("/domains")) {
+      return Response.json({
+        total_count: 1,
+        items: [
+          { name: "service.example.org", state: "active", is_disabled: false },
+        ],
+      });
+    }
+    assert.equal(
+      url,
+      "https://api.mailgun.net/v3/service.example.org/messages",
+    );
     assert.equal(
       (options?.headers as Record<string, string>).Authorization,
-      "Bearer re_test",
+      `Basic ${Buffer.from("api:mg_test").toString("base64")}`,
     );
-    sent = JSON.parse(String(options?.body));
+    sent = options?.body as FormData;
     return Response.json({ id: "email_123" });
   }) as typeof fetch;
 
   assert.deepEqual(
-    resendTestPayload(settings, "author@example.org", "<p>Hello</p>"),
+    mailgunTestPayload(
+      settings,
+      "author@example.org",
+      "<p>Hello</p>",
+      "service.example.org",
+    ),
     {
+      domain: "service.example.org",
       from: "Example Foundation <news@example.org>",
-      to: ["author@example.org"],
+      to: "author@example.org",
       subject: "[TEST] Spring update",
       html: "<p>Hello</p>",
-      reply_to: "team@example.org",
+      replyTo: "team@example.org",
+      tags: ["test"],
     },
   );
 
   assert.deepEqual(
-    await sendResendTest(
+    await sendMailgunTest(
       settings,
       "author@example.org",
       content,
-      "re_test",
+      "mg_test",
       request,
     ),
     { id: "email_123" },
   );
-  assert.match(String(sent?.html), /<!doctype html>/i);
-  assert.match(String(sent?.html), /Required footer/);
-  assert.equal(sent?.subject, "[TEST] Spring update");
+  assert.match(String(sent?.get("html")), /<!doctype html>/i);
+  assert.match(String(sent?.get("html")), /Required footer/);
+  assert.equal(sent?.get("subject"), "[TEST] Spring update");
 });
 
 test("campaign HTML renders the required footer through a Templatical layout", async () => {
@@ -110,10 +128,10 @@ test("campaign HTML uses the chosen footer after the design body", async () => {
   assert.ok(html.indexOf("Message body") < html.indexOf("Chosen footer"));
 });
 
-test("campaign test email requires Resend configuration", async () => {
+test("campaign test email requires Mailgun configuration", async () => {
   await assert.rejects(
-    sendResendTest(settings, "author@example.org", content, ""),
-    /RESEND_API_KEY/,
+    sendMailgunTest(settings, "author@example.org", content, ""),
+    /MAILGUN_API_KEY/,
   );
 });
 
@@ -135,7 +153,7 @@ test("fundraising page merge tags survive rendering as clickable links", async (
     await import("../lib/campaign-sends");
   assert.match(
     prepareBroadcastHtml(html),
-    /href="\{\{\{contact\.FunraisinFundraisingUrl\}\}\}"/,
+    /href="%recipient\.FunraisinFundraisingUrl%"/,
   );
   const personalized = prepareServiceNoticeHtml(html, {
     email: "sam@example.org",
@@ -155,15 +173,23 @@ test("no footer renders and test-sends only the email design", async () => {
   assert.match(html, /Message body/);
   assert.doesNotMatch(html, /Required footer|Chosen footer/);
   let sentHtml = "";
-  const request = (async (_url: unknown, options?: RequestInit) => {
-    sentHtml = JSON.parse(String(options?.body)).html;
+  const request = (async (url: unknown, options?: RequestInit) => {
+    if (String(url).includes("/domains")) {
+      return Response.json({
+        total_count: 1,
+        items: [
+          { name: "service.example.org", state: "active", is_disabled: false },
+        ],
+      });
+    }
+    sentHtml = String((options?.body as FormData).get("html"));
     return Response.json({ id: "no-footer-test" });
   }) as typeof fetch;
-  await sendResendTest(
+  await sendMailgunTest(
     { ...settings, footerContent: null },
     "author@example.org",
     content,
-    "re_test",
+    "mg_test",
     request,
   );
   assert.match(sentHtml, /Message body/);

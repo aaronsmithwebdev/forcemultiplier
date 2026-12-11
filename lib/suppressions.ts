@@ -377,7 +377,8 @@ async function queueOutbound(orgId: string) {
       ORDER BY e."recordedAt" DESC
       LIMIT 1
     ) origin ON TRUE
-    WHERE NOT EXISTS (
+    WHERE s.kind <> 'hard_bounce'
+      AND NOT EXISTS (
         SELECT 1 FROM "forcemultiplier"."MarketingResubscription" r
         WHERE r.email = s.email AND r.status <> 'completed'
           AND r."createdAt" >= s."createdAt"
