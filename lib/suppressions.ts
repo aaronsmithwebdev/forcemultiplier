@@ -243,15 +243,6 @@ export function salesforceOptOutQuery(cursor: Date | null, boundary: Date) {
   ].join(" ");
 }
 
-function scanPath(sync: SyncCursor, boundary: Date) {
-  return (
-    sync.scanCursor ||
-    `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(
-      salesforceOptOutQuery(sync.cursor, boundary),
-    )}`
-  );
-}
-
 export function salesforceOptOutRows(
   records: SalesforceContact[],
   orgId: string,
@@ -298,57 +289,118 @@ export function salesforceOptOutRows(
   return { suppressions, events };
 }
 
+function isExpiredQueryLocator(error: unknown) {
+  return (
+    error instanceof AppError && error.message.includes("INVALID_QUERY_LOCATOR")
+  );
+}
+
 async function scanSalesforceOptOuts(
-  sync: SyncCursor,
+  initialSync: SyncCursor,
   orgId: string,
   guard: () => Promise<void>,
+  deadline = Date.now() + 40_000,
 ) {
-  const boundary = sync.scanUntil ?? new Date();
-  const path = scanPath(sync, boundary);
-  const page = await providerRequest(
-    "salesforce",
-    path,
-    {},
-    {
-      externalId: orgId,
-      timeoutMs: 10000,
-    },
-  );
-  if (
-    !Array.isArray(page?.records) ||
-    typeof page.done !== "boolean" ||
-    (!page.done &&
-      (typeof page.nextRecordsUrl !== "string" || page.nextRecordsUrl === path))
-  )
-    throw new AppError("Salesforce returned an incomplete opt-out page.", 502);
+  let sync: SyncCursor = { ...initialSync };
+  let recoveredCursor: Date | null = null;
 
-  const recordedAt = new Date();
-  const { suppressions, events } = salesforceOptOutRows(
-    page.records,
-    orgId,
-    recordedAt,
-  );
+  do {
+    const boundary = sync.scanUntil ?? new Date();
+    const path =
+      sync.scanCursor ||
+      `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(
+        salesforceOptOutQuery(recoveredCursor ?? sync.cursor, boundary),
+      )}`;
+    let page: any;
+    try {
+      page = await providerRequest(
+        "salesforce",
+        path,
+        {},
+        {
+          externalId: orgId,
+          timeoutMs: 25000,
+        },
+      );
+    } catch (error) {
+      if (sync.scanCursor && isExpiredQueryLocator(error)) {
+        // Salesforce query locators expire after ~15 minutes; resume cleanly from the latest
+        // recorded SystemModstamp (1s overlap is idempotent via dedupeKey/skipDuplicates).
+        const latest = await db.suppressionEvent.findFirst({
+          where: {
+            orgId,
+            direction: TO_FORCE_MULTIPLIER,
+            occurredAt: { not: null, lte: boundary },
+          },
+          orderBy: { occurredAt: "desc" },
+          select: { occurredAt: true },
+        });
+        const resumeAt = latest?.occurredAt
+          ? new Date(latest.occurredAt.getTime() - 1000)
+          : sync.cursor;
+        recoveredCursor =
+          sync.cursor && resumeAt && sync.cursor > resumeAt
+            ? sync.cursor
+            : resumeAt;
+        sync = { ...sync, scanCursor: null, scanUntil: boundary };
+        await db.salesforceSuppressionSync.update({
+          where: { id: SYNC_ID },
+          data: { scanCursor: null, scanUntil: boundary },
+        });
+        continue;
+      }
+      throw error;
+    }
+    if (
+      !Array.isArray(page?.records) ||
+      typeof page.done !== "boolean" ||
+      (!page.done &&
+        (typeof page.nextRecordsUrl !== "string" ||
+          page.nextRecordsUrl === path))
+    )
+      throw new AppError(
+        "Salesforce returned an incomplete opt-out page.",
+        502,
+      );
 
-  await guard();
-  await db.$transaction([
-    db.suppression.createMany({ data: suppressions, skipDuplicates: true }),
-    db.suppression.updateMany({
-      where: { email: { in: suppressions.map((row) => row.email) } },
-      data: { revision: { increment: 1 } },
-    }),
-    db.suppressionEvent.createMany({ data: events, skipDuplicates: true }),
-    db.salesforceSuppressionSync.update({
-      where: { id: SYNC_ID },
-      data: page.done
-        ? {
-            cursor: boundary,
-            scanCursor: null,
-            scanUntil: null,
-            lastCompletedAt: recordedAt,
-          }
-        : { scanCursor: page.nextRecordsUrl, scanUntil: boundary },
-    }),
-  ]);
+    const recordedAt = new Date();
+    const { suppressions, events } = salesforceOptOutRows(
+      page.records,
+      orgId,
+      recordedAt,
+    );
+
+    await guard();
+    await db.$transaction([
+      db.suppression.createMany({ data: suppressions, skipDuplicates: true }),
+      db.suppression.updateMany({
+        where: { email: { in: suppressions.map((row) => row.email) } },
+        data: { revision: { increment: 1 } },
+      }),
+      db.suppressionEvent.createMany({ data: events, skipDuplicates: true }),
+      db.salesforceSuppressionSync.update({
+        where: { id: SYNC_ID },
+        data: page.done
+          ? {
+              cursor: boundary,
+              scanCursor: null,
+              scanUntil: null,
+              lastCompletedAt: recordedAt,
+            }
+          : { scanCursor: page.nextRecordsUrl, scanUntil: boundary },
+      }),
+    ]);
+
+    if (page.done) {
+      sync = { cursor: boundary, scanCursor: null, scanUntil: null };
+      break;
+    }
+    sync = {
+      ...sync,
+      scanCursor: page.nextRecordsUrl,
+      scanUntil: boundary,
+    };
+  } while (Date.now() < deadline);
 }
 
 type OutboundCandidate = {
@@ -371,13 +423,14 @@ async function queueOutbound(orgId: string) {
       origin."providerMessageId"
     FROM "forcemultiplier"."Suppression" s
     LEFT JOIN LATERAL (
-      SELECT e."campaignId", e."campaignName", e.subject, e."providerMessageId"
+      SELECT e.direction, e."orgId", e."campaignId", e."campaignName", e.subject, e."providerMessageId"
       FROM "forcemultiplier"."SuppressionEvent" e
       WHERE e.email = s.email AND e.direction <> ${TO_SALESFORCE}
       ORDER BY e."recordedAt" DESC
       LIMIT 1
     ) origin ON TRUE
     WHERE s.kind <> 'hard_bounce'
+      AND (origin.direction IS DISTINCT FROM 'salesforce_to_forcemultiplier' OR origin."orgId" IS DISTINCT FROM ${orgId})
       AND NOT EXISTS (
         SELECT 1 FROM "forcemultiplier"."MarketingResubscription" r
         WHERE r.email = s.email AND r.status <> 'completed'
@@ -604,7 +657,7 @@ export async function retrySalesforceSuppressionEvents() {
 }
 
 export async function runSalesforceSuppressionSync() {
-  const lease = new Date(Date.now() + 55000);
+  const lease = new Date(Date.now() + 90_000);
   const acquired = await db.salesforceSuppressionSync.updateMany({
     where: {
       id: SYNC_ID,

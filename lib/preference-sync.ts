@@ -792,12 +792,36 @@ async function scanMappingInbound(
     `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(
       salesforcePreferenceQuery(mapping, mapping.cursor, boundary),
     )}`;
-  const page = await providerRequest(
-    "salesforce",
-    path,
-    {},
-    { externalId: mapping.orgId, timeoutMs: 10000 },
-  );
+  let page: any;
+  try {
+    page = await providerRequest(
+      "salesforce",
+      path,
+      {},
+      { externalId: mapping.orgId, timeoutMs: 25000 },
+    );
+  } catch (error) {
+    if (
+      mapping.scanCursor &&
+      error instanceof AppError &&
+      error.message.includes("INVALID_QUERY_LOCATOR")
+    ) {
+      await db.preferenceSalesforceMapping.update({
+        where: { id: mapping.id },
+        data: { scanCursor: null },
+      });
+      page = await providerRequest(
+        "salesforce",
+        `/services/data/${SF_VERSION}/query?q=${encodeURIComponent(
+          salesforcePreferenceQuery(mapping, mapping.cursor, boundary),
+        )}`,
+        {},
+        { externalId: mapping.orgId, timeoutMs: 25000 },
+      );
+    } else {
+      throw error;
+    }
+  }
   if (
     !Array.isArray(page?.records) ||
     typeof page.done !== "boolean" ||

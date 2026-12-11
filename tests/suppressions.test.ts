@@ -363,3 +363,108 @@ test("Salesforce observes a second opt-out for the same contact as a new audit e
   ).events[0];
   assert.notEqual(second.dedupeKey, first.dedupeKey);
 });
+
+test("expired Salesforce query locator recovers from latest recorded SystemModstamp and finishes scanning", async (t) => {
+  const key = process.env.APP_ENCRYPTION_KEY;
+  process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+  t.after(() => {
+    if (key === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = key;
+  });
+
+  const boundary = new Date("2026-12-02T05:53:59.314Z");
+  const sync: any = {
+    id: "salesforce",
+    enabled: true,
+    orgId: "org-1",
+    cursor: null,
+    scanCursor: "/services/data/v66.0/query/0r8expired-113400",
+    scanUntil: boundary,
+    leaseUntil: null,
+    lastCompletedAt: null,
+    error: null,
+  };
+  mockMethod(t, db.connection, "findUnique", async () => ({
+    externalId: "org-1",
+    instanceUrl: "https://org.my.salesforce.com",
+    tokens: encrypt(
+      JSON.stringify({ accessToken: "test", refreshToken: "test" }),
+    ),
+    expiresAt: new Date(Date.now() + 3600000),
+  }));
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "findUniqueOrThrow",
+    async () => ({ ...sync }),
+  );
+  mockMethod(t, db.salesforceSuppressionSync, "findUnique", async () => ({
+    ...sync,
+  }));
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "updateMany",
+    async ({ data }: any) => {
+      Object.assign(sync, data);
+      return { count: 1 };
+    },
+  );
+  mockMethod(
+    t,
+    db.salesforceSuppressionSync,
+    "update",
+    async ({ data }: any) => {
+      Object.assign(sync, data);
+      return sync;
+    },
+  );
+  mockMethod(t, db.suppression, "createMany", async () => ({ count: 1 }));
+  mockMethod(t, db.suppression, "updateMany", async () => ({ count: 1 }));
+  mockMethod(t, db.suppressionEvent, "createMany", async () => ({ count: 1 }));
+  mockMethod(t, db.suppressionEvent, "findFirst", async () => ({
+    occurredAt: new Date("2026-12-01T10:00:00.000Z"),
+  }));
+  mockMethod(t, db.suppressionEvent, "findMany", async () => []);
+  mockMethod(t, db, "$queryRaw", async () => []);
+  mockMethod(t, db, "$transaction", async (operations: any[]) =>
+    Promise.all(operations),
+  );
+
+  const queries: string[] = [];
+  mockMethod(t, globalThis, "fetch", async (url: string) => {
+    queries.push(url);
+    if (url.includes("0r8expired-113400")) {
+      return Response.json(
+        [
+          {
+            errorCode: "INVALID_QUERY_LOCATOR",
+            message: "invalid query locator",
+          },
+        ],
+        { status: 400 },
+      );
+    }
+    return Response.json({
+      done: true,
+      records: [
+        {
+          Id: "003000000000000099",
+          Email: "final@example.org",
+          HasOptedOutOfEmail: true,
+          SystemModstamp: "2026-12-02T05:00:00.000Z",
+        },
+      ],
+    });
+  });
+
+  assert.deepEqual(await runSalesforceSuppressionSync(), { ran: true });
+  assert.equal(queries.length, 2);
+  assert.match(
+    queries[1]!,
+    /SystemModstamp%20%3E%202026-12-01T09%3A59%3A59\.000Z/,
+  );
+  assert.equal(sync.scanCursor, null);
+  assert.deepEqual(sync.cursor, boundary);
+  assert.ok(sync.lastCompletedAt instanceof Date);
+});
