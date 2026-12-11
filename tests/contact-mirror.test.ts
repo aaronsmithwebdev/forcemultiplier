@@ -194,9 +194,11 @@ test("Contact mirror checkpoints complete pages and covers changes and deletions
   assert.equal(warnings[0][1].count, 1);
   assert.ok(writes.some((sql) => sqlText(sql).includes("IS DISTINCT FROM")));
   clock += 60_000;
+  sync.dueAt = new Date(clock + 86_400_000);
   await runContactMirrorStep();
   assert.equal(contactInserts().length, 2);
   assert.equal(sync.phase, "deletions");
+  assert.ok(sync.dueAt.getTime() <= clock);
   deletionFeedBehind = true;
   const before = sync.deletedThrough;
   sync.error = "Previous deletion error";

@@ -755,6 +755,7 @@ async function saveContactPage(
               lastFullCount:
                 sync.phase === "bootstrap" ? processed : sync.lastFullCount,
               error: null,
+              dueAt: new Date(),
               leaseUntil: null,
             }
           : sync.phase === "bootstrap"
@@ -769,6 +770,7 @@ async function saveContactPage(
                 total: 0,
                 lastFullCount: processed,
                 error: null,
+                dueAt: new Date(),
                 leaseUntil: null,
               }
             : {
@@ -779,6 +781,7 @@ async function saveContactPage(
                 processed: 0,
                 total: 0,
                 error: null,
+                dueAt: new Date(),
                 leaseUntil: null,
               }
         : {
@@ -788,6 +791,7 @@ async function saveContactPage(
             processed,
             total: page.totalSize,
             error: null,
+            dueAt: new Date(),
             leaseUntil: null,
           },
     });
@@ -964,6 +968,7 @@ async function saveExcludedPage(sync: ContactMirrorSync, lease: Date) {
               processed: 0,
               total: 0,
               error: null,
+              dueAt: new Date(),
               leaseUntil: null,
             }
           : {
@@ -974,6 +979,7 @@ async function saveExcludedPage(sync: ContactMirrorSync, lease: Date) {
               processed: 0,
               total: 0,
               error: null,
+              dueAt: new Date(),
               leaseUntil: null,
             }
         : {
@@ -981,6 +987,7 @@ async function saveExcludedPage(sync: ContactMirrorSync, lease: Date) {
             processed,
             total: page.totalSize,
             error: null,
+            dueAt: new Date(),
             leaseUntil: null,
           },
     });
@@ -1362,6 +1369,7 @@ export async function runContactMirrorStep() {
         {
           OR: [
             { dueAt: { lte: new Date() } },
+            { phase: { notIn: ["idle", "waiting_deletions"] } },
             {
               phase: "idle",
               dueAt: { gt: new Date(Date.now() + SYNC_INTERVAL) },
@@ -1487,6 +1495,7 @@ export async function runContactMirrorStep() {
           scanUntil: nextBoundary,
           processed: 0,
           total: 0,
+          dueAt: new Date(),
         },
       });
     }
