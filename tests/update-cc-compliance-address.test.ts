@@ -7,7 +7,7 @@ import {
   updatedAddress,
 } from "../scripts/update-cc-compliance-address";
 
-test("bulk address update clears old address lines and leaves campaign headers alone", () => {
+test("bulk address update changes only the exact incorrect street line", () => {
   const current = {
     organization_name: "Mito Foundation",
     address_line1: "3/727 George St",
@@ -18,25 +18,15 @@ test("bulk address update clears old address lines and leaves campaign headers a
     country_code: "au",
     country_name: "Australia",
   };
-  const target = {
-    organization_name: "Mito Foundation",
-    address_line1: "1 New St",
-    city: "Sydney",
-    state_name: "NSW",
-    postal_code: "2001",
-    country_code: "au",
-  };
-  const next = updatedAddress(current, target);
+  const next = updatedAddress(current);
   assert.deepEqual(next, {
     ...current,
-    ...target,
-    address_line2: "",
-    address_line3: "",
-    address_optional: "",
+    address_line1: "Level 3, 727 George St",
   });
-  assert.equal(sameAddress(current, target), false);
-  assert.equal(sameAddress(next, target), true);
-  assert.equal(sameAddress({ ...next, state_name: undefined }, target), true);
+  assert.equal(sameAddress(current, next), false);
+  assert.equal(sameAddress(next, next), true);
+  assert.throws(() => updatedAddress(next));
+  assert.throws(() => updatedAddress({ ...current, address_line1: "Old St" }));
 });
 
 test("only draft or supported sent primary activities are changed", () => {

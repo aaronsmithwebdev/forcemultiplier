@@ -17,14 +17,12 @@ type Address = {
   country_name?: string;
 };
 
-export function updatedAddress(current: Address, target: Address): Address {
-  return {
-    ...current,
-    ...target,
-    address_line2: target.address_line2 || "",
-    address_line3: target.address_line3 || "",
-    address_optional: target.address_optional || "",
-  };
+const incorrectStreet = "3/727 George St";
+const correctedStreet = "Level 3, 727 George St";
+
+export function updatedAddress(current: Address): Address {
+  assert.equal(current.address_line1, incorrectStreet);
+  return { ...current, address_line1: correctedStreet };
 }
 
 export function sameAddress(current: Address, target: Address) {
@@ -108,6 +106,7 @@ async function main() {
   const target: Address = {
     ...defaultAddress,
     organization_name: summary.organization_name,
+    address_line1: correctedStreet,
   };
   for (const key of [
     "organization_name",
@@ -123,7 +122,14 @@ async function main() {
     "Account address is missing its state",
   );
   assert.ok(
-    target.address_line1.trim().toLowerCase().includes("727 george st") &&
+    typeof defaultAddress.address_line1 === "string",
+    "Account address is missing its street",
+  );
+  assert.ok(
+    defaultAddress.address_line1
+      .trim()
+      .toLowerCase()
+      .includes("727 george st") &&
       target.city.trim().toLowerCase() === "haymarket",
     "Connected account does not show the expected new George Street address.",
   );
@@ -146,6 +152,7 @@ async function main() {
     scanned: 0,
     changed: 0,
     alreadyCurrent: 0,
+    otherAddress: 0,
     unsupported: 0,
     failed: 0,
   };
@@ -232,9 +239,12 @@ async function main() {
         .filter(Boolean)
         .join(", ");
       addresses.set(addressLabel, (addresses.get(addressLabel) || 0) + 1);
-      const replacement = updatedAddress(current, target);
-      if (sameAddress(current, target)) {
+      if (current.address_line1 === correctedStreet) {
         counts.alreadyCurrent++;
+        return;
+      }
+      if (current.address_line1 !== incorrectStreet) {
+        counts.otherAddress++;
         return;
       }
       if (!hasRequiredHeaders(activity)) {
@@ -251,6 +261,7 @@ async function main() {
         counts.changed++;
         return;
       }
+      const replacement = updatedAddress(current);
       writeSync(
         backup!,
         JSON.stringify({ campaign: campaign.name, activity }) + "\n",
@@ -268,21 +279,29 @@ async function main() {
       } catch (error) {
         if (!String(error).includes("Provider request failed (400"))
           throw error;
-        counts.failed++;
-        console.log(
-          JSON.stringify({
-            failed: campaign.name,
-            activityId,
-            error: String(error),
-          }),
+        result = await call(
+          activityPath + "?include=physical_address_in_footer",
         );
-        return;
+        if (
+          !result.physical_address_in_footer ||
+          !sameAddress(result.physical_address_in_footer, replacement)
+        ) {
+          counts.failed++;
+          console.log(
+            JSON.stringify({
+              failed: campaign.name,
+              activityId,
+              error: String(error),
+            }),
+          );
+          return;
+        }
       }
       const verified = result.physical_address_in_footer
         ? result
         : await call(activityPath + "?include=physical_address_in_footer");
       assert.ok(
-        sameAddress(verified.physical_address_in_footer, target),
+        sameAddress(verified.physical_address_in_footer, replacement),
         `Address verification failed: ${campaign.name}`,
       );
       counts.changed++;
