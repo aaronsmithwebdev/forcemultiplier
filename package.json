@@ -15,6 +15,7 @@
     "db:check": "node scripts/check-database.cjs",
     "postinstall": "prisma generate",
     "test:smoke": "node scripts/smoke.cjs",
+    "bench:send": "node --import tsx scripts/bench-campaign-send.ts",
     "format:check": "prettier --check app components lib tests scripts proxy.ts"
   },
   "dependencies": {

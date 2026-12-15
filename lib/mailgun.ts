@@ -250,6 +250,7 @@ export type MailgunBatchInput = {
   headers?: Record<string, string>;
   variables?: Record<string, string>;
   tags?: string[];
+  testMode?: boolean;
 };
 
 export async function sendMailgunBatch(
@@ -273,6 +274,7 @@ export async function sendMailgunBatch(
   for (const [name, value] of Object.entries(input.variables ?? {}))
     form.set(`v:${name}`, value);
   for (const tag of input.tags ?? []) form.append("o:tag", tag);
+  if (input.testMode) form.set("o:testmode", "yes");
   form.set(
     "recipient-variables",
     JSON.stringify(

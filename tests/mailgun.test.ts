@@ -164,6 +164,7 @@ test("Mailgun batch sends serialize recipient-variables, custom headers, and met
   assert.equal(capturedForm!.get("v:send_id"), "send_1");
   assert.equal(capturedForm!.get("o:tracking-opens"), "no");
   assert.equal(capturedForm!.get("o:tracking-clicks"), "no");
+  assert.equal(capturedForm!.get("o:testmode"), null);
   assert.deepEqual(
     JSON.parse(String(capturedForm!.get("recipient-variables"))),
     {
@@ -177,6 +178,21 @@ test("Mailgun batch sends serialize recipient-variables, custom headers, and met
       },
     },
   );
+
+  await sendMailgunBatch(
+    {
+      domain: "news.mito.org.au",
+      from: "Mito Foundation <communications@mito.org.au>",
+      subject: "Probe",
+      html: "<p>Hello</p>",
+      replyTo: "communications@mito.org.au",
+      testMode: true,
+      recipients: [{ email: "sam@example.org", variables: {} }],
+    },
+    "mg_test",
+    request,
+  );
+  assert.equal(capturedForm!.get("o:testmode"), "yes");
 
   await assert.rejects(
     sendMailgunBatch(
