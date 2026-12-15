@@ -2,11 +2,46 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mailgunStatus, sendMailgunBatch } from "../lib/mailgun";
 import {
+  assertIsolatedBenchDatabase,
   parseBenchOptions,
   projectCronWallMs,
+  resolveBenchDatabaseUrl,
   startMockMailgunServer,
   summarizeTimings,
 } from "../scripts/bench-campaign-send";
+
+test("benchmark database guards refuse production .env DATABASE_URL and non-empty workspaces", () => {
+  assert.throws(
+    () => resolveBenchDatabaseUrl({ DATABASE_URL: "postgresql://prod/db" }),
+    /BENCH_DATABASE_URL/,
+  );
+  assert.throws(
+    () =>
+      resolveBenchDatabaseUrl({
+        DATABASE_URL: "postgresql://prod/db",
+        BENCH_DATABASE_URL: "postgresql://prod/db",
+      }),
+    /matches DATABASE_URL/,
+  );
+  assert.equal(
+    resolveBenchDatabaseUrl({
+      DATABASE_URL: "postgresql://prod/db",
+      BENCH_DATABASE_URL: "postgresql://localhost:5432/bench",
+    }),
+    "postgresql://localhost:5432/bench",
+  );
+  assert.throws(
+    () => assertIsolatedBenchDatabase({ connections: 1, nonBenchPersons: 0 }),
+    /non-empty workspace database/,
+  );
+  assert.throws(
+    () => assertIsolatedBenchDatabase({ connections: 0, nonBenchPersons: 10 }),
+    /non-empty workspace database/,
+  );
+  assert.doesNotThrow(() =>
+    assertIsolatedBenchDatabase({ connections: 0, nonBenchPersons: 0 }),
+  );
+});
 
 test("parseBenchOptions validates defaults and Mailgun probe quota guardrails", () => {
   const defaults = parseBenchOptions([]);

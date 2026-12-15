@@ -383,6 +383,35 @@ function pct(part: number, total: number) {
   return `${((part / total) * 100).toFixed(1)}%`;
 }
 
+export function resolveBenchDatabaseUrl(
+  env: Record<string, string | undefined>,
+): string {
+  const benchUrl = env.BENCH_DATABASE_URL?.trim();
+  if (!benchUrl) {
+    throw new Error(
+      "Refusing to run against DATABASE_URL from .env. Set BENCH_DATABASE_URL to an isolated local Postgres or dedicated staging database.",
+    );
+  }
+  const appUrl = env.DATABASE_URL?.trim();
+  if (appUrl && benchUrl === appUrl) {
+    throw new Error(
+      "Refusing to run benchmark: BENCH_DATABASE_URL matches DATABASE_URL. Point BENCH_DATABASE_URL at a separate isolated database.",
+    );
+  }
+  return benchUrl;
+}
+
+export function assertIsolatedBenchDatabase(counts: {
+  connections: number;
+  nonBenchPersons: number;
+}) {
+  if (counts.connections > 0 || counts.nonBenchPersons > 0) {
+    throw new Error(
+      `Refusing to write benchmark rows into a non-empty workspace database (${counts.connections} connections, ${counts.nonBenchPersons.toLocaleString()} non-benchmark people). Use a clean local or staging database via BENCH_DATABASE_URL.`,
+    );
+  }
+}
+
 function loadDotEnv() {
   if (existsSync(".env") && typeof process.loadEnvFile === "function") {
     process.loadEnvFile(".env");
@@ -393,6 +422,8 @@ function printHelp() {
   console.log(`Usage: npm run bench:send -- [options]
 
 Local dry-run benchmark (default: 0 real emails sent, 0 Mailgun quota used):
+  Requires BENCH_DATABASE_URL pointing to a clean isolated Postgres / staging DB
+  (refuses to use DATABASE_URL from .env or any DB with real workspace data).
   --count <n>                Synthetic recipients to seed & send (default: 50000)
   --delay-ms <ms>            Simulated Mailgun HTTP latency per batch (default: 0)
   --jitter-ms <ms>           Random jitter added to --delay-ms (default: 0)
@@ -556,11 +587,7 @@ async function runMailgunProbe(options: BenchOptions) {
 
 async function runMockBenchmark(options: BenchOptions) {
   loadDotEnv();
-  if (!process.env.DATABASE_URL?.trim()) {
-    throw new Error(
-      "DATABASE_URL is required (set it in .env or environment) to benchmark the real Postgres send pipeline.",
-    );
-  }
+  const benchDatabaseUrl = resolveBenchDatabaseUrl(process.env);
   if (!/^[a-f0-9]{64}$/i.test(process.env.APP_ENCRYPTION_KEY ?? "")) {
     process.env.APP_ENCRYPTION_KEY = "b".repeat(64);
   }
@@ -581,11 +608,15 @@ async function runMockBenchmark(options: BenchOptions) {
   });
 
   const prevEnv = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    DIRECT_URL: process.env.DIRECT_URL,
     MAILGUN_API_BASE: process.env.MAILGUN_API_BASE,
     MAILGUN_API_KEY: process.env.MAILGUN_API_KEY,
     MAILGUN_MARKETING_DOMAIN: process.env.MAILGUN_MARKETING_DOMAIN,
     MAILGUN_SERVICE_DOMAIN: process.env.MAILGUN_SERVICE_DOMAIN,
   };
+  process.env.DATABASE_URL = benchDatabaseUrl;
+  process.env.DIRECT_URL = benchDatabaseUrl;
   process.env.MAILGUN_API_BASE = mock.baseUrl;
   process.env.MAILGUN_API_KEY = "mg_bench_mock";
   process.env.MAILGUN_MARKETING_DOMAIN = BENCH_DOMAIN;
@@ -702,9 +733,10 @@ async function runMockBenchmark(options: BenchOptions) {
     return result;
   };
 
+  let seeded = false;
   let cleaned = false;
   const cleanup = async () => {
-    if (cleaned || options.keep) return;
+    if (!seeded || cleaned || options.keep) return;
     cleaned = true;
     const t0 = performance.now();
     try {
@@ -716,7 +748,17 @@ async function runMockBenchmark(options: BenchOptions) {
       await db.audienceMember.deleteMany({ where: { runId: runTag } });
       await db.pullRun.deleteMany({ where: { id: runTag } });
       await db.audience.deleteMany({ where: { id: runTag } });
-      await db.person.deleteMany({ where: { orgId: runTag } });
+      while (true) {
+        const chunk = await db.person.findMany({
+          where: { orgId: runTag },
+          select: { id: true },
+          take: 1_000,
+        });
+        if (!chunk.length) break;
+        await db.person.deleteMany({
+          where: { id: { in: chunk.map((row) => row.id) } },
+        });
+      }
       console.log(
         `\nCleanup:        removed synthetic ${runTag} rows in ${fmtMs(performance.now() - t0)}`,
       );
@@ -740,6 +782,12 @@ async function runMockBenchmark(options: BenchOptions) {
   process.once("SIGTERM", onSignal);
 
   try {
+    const [connections, nonBenchPersons] = await Promise.all([
+      db.connection.count(),
+      db.person.count({ where: { NOT: { orgId: { startsWith: "bench_" } } } }),
+    ]);
+    assertIsolatedBenchDatabase({ connections, nonBenchPersons });
+
     console.log(
       "=== ForceMultiplier Campaign Send Benchmark (Local Mock Mailgun) ===",
     );
@@ -753,6 +801,7 @@ async function runMockBenchmark(options: BenchOptions) {
     console.log("Real emails:    0 (network fenced to 127.0.0.1)\n");
 
     // 1. Seed synthetic audience & campaign send
+    seeded = true;
     const seedStart = performance.now();
     const { content, footer } = buildSampleTemplate();
 
@@ -1094,6 +1143,10 @@ async function runMockBenchmark(options: BenchOptions) {
     (db.campaignRecipient as any).createMany = origCreateMany;
     (db as any).$queryRaw = origQueryRaw;
 
+    if (prevEnv.DATABASE_URL === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevEnv.DATABASE_URL;
+    if (prevEnv.DIRECT_URL === undefined) delete process.env.DIRECT_URL;
+    else process.env.DIRECT_URL = prevEnv.DIRECT_URL;
     if (prevEnv.MAILGUN_API_BASE === undefined)
       delete process.env.MAILGUN_API_BASE;
     else process.env.MAILGUN_API_BASE = prevEnv.MAILGUN_API_BASE;

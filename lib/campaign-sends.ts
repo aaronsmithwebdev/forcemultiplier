@@ -29,6 +29,7 @@ import {
 } from "./campaign-tracking";
 import {
   MailgunRateLimitError,
+  mailgunApiBase,
   mailgunStatus,
   resolveMailgunSendingDomain,
   sendMailgunBatch,
@@ -1188,6 +1189,7 @@ export async function campaignSendStep(id?: string) {
     ? await db.campaignSend.findUnique({ where: { id } })
     : ((await db.campaignSend.findFirst({
         where: {
+          id: { not: { startsWith: "bench_" } },
           status: "waiting",
           scheduledAt: { lte: new Date() },
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
@@ -1196,6 +1198,7 @@ export async function campaignSendStep(id?: string) {
       })) ??
       (await db.campaignSend.findFirst({
         where: {
+          id: { not: { startsWith: "bench_" } },
           status: "refreshing",
           AND: [
             {
@@ -1211,6 +1214,7 @@ export async function campaignSendStep(id?: string) {
       })) ??
       (await db.campaignSend.findFirst({
         where: {
+          id: { not: { startsWith: "bench_" } },
           status: { in: active },
           OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }],
         },
@@ -1589,6 +1593,15 @@ export async function campaignSendStep(id?: string) {
         (recipient) => !blocked.has(recipient.email),
       );
       if (!deliverable.length) continue;
+
+      if (
+        send.id.startsWith("bench_") &&
+        !mailgunApiBase().startsWith("http://127.0.0.1:")
+      )
+        throw new AppError(
+          "Refusing to send a benchmark campaign outside a loopback mock server.",
+          409,
+        );
 
       try {
         const result = await sendMailgunBatch({
