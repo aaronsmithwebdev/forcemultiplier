@@ -637,3 +637,73 @@ test("Salesforce-linked Funraisin snapshots use the verified org consent baselin
     true,
   );
 });
+
+test("large sends dispatch 1,000-recipient batches concurrently and isolate partial 429 retries without double-sending", async (t) => {
+  setup(t);
+  const send = sending(t, "sending");
+  const stored = Array.from({ length: 2_500 }, (_, i) => ({
+    sendId: send.id,
+    email: `user${String(i).padStart(4, "0")}@example.org`,
+    name: `User ${i}`,
+    trackingKey: `trk_${i}`,
+    status: "selected",
+    data: {},
+  }));
+  mock(t, db.campaignRecipient, "findMany", async ({ take }: any) =>
+    stored.filter((r) => r.status === "selected").slice(0, take),
+  );
+  mock(t, db.campaignRecipient, "updateMany", async ({ where, data }: any) => {
+    const targets = new Set<string>(where.email?.in ?? []);
+    let count = 0;
+    for (const row of stored) {
+      if (targets.has(row.email) && row.status === where.status) {
+        Object.assign(row, data);
+        count++;
+      }
+    }
+    return { count };
+  });
+
+  let batchCalls = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const batchSizes: number[] = [];
+  mock(t, globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/v4/domains")) return mailgunDomainsResponse();
+    const form = init?.body as FormData;
+    const recipients = form.getAll("to").map(String);
+    batchSizes.push(recipients.length);
+    const callNo = ++batchCalls;
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    inFlight--;
+    // Rate-limit the second batch on the first wave; succeed on retry.
+    if (callNo === 2) {
+      return new Response(JSON.stringify({ message: "Too many requests" }), {
+        status: 429,
+        headers: { "retry-after": "20" },
+      });
+    }
+    return Response.json({ id: `<mg-batch-${callNo}@news.example.org>` });
+  });
+
+  await campaignSendStep(send.id);
+  // First wave dispatched 3 batches (1000, 1000, 500) in parallel; 1 & 3 succeeded (1500 submitted), 2 stayed selected.
+  assert.deepEqual(batchSizes, [1000, 1000, 500]);
+  assert.ok(
+    maxInFlight >= 2,
+    `expected concurrent dispatch, got ${maxInFlight}`,
+  );
+  assert.equal(send.status, "sending");
+  assert.equal(send.leaseUntil?.getTime(), now + 20_000);
+  assert.equal(stored.filter((r) => r.status === "submitted").length, 1500);
+  assert.equal(stored.filter((r) => r.status === "selected").length, 1000);
+
+  // Advance past retry lease; retry sends ONLY the 1,000 remaining selected recipients.
+  send.leaseUntil = null;
+  await campaignSendStep(send.id);
+  assert.equal(send.status, "sent");
+  assert.deepEqual(batchSizes, [1000, 1000, 500, 1000]);
+  assert.equal(stored.filter((r) => r.status === "submitted").length, 2500);
+});

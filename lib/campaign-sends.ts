@@ -83,9 +83,10 @@ export type MailgunMergeSlot = {
 };
 
 const active = ["pending", "sending"];
-const MAILGUN_BATCH_SIZE = 500;
-const SEND_LOOP_BUDGET_MS = 45_000;
-const SEND_LEASE_MS = 120_000;
+const MAILGUN_BATCH_SIZE = 1000;
+const MAILGUN_BATCH_CONCURRENCY = 4;
+const SEND_LOOP_BUDGET_MS = 180_000;
+const SEND_LEASE_MS = 240_000;
 
 export function uniqueEmails(values: string[]) {
   return [...new Set(values.map((value) => value.trim().toLowerCase()))].filter(
@@ -414,7 +415,16 @@ function recipientBaseCteSql(
       SELECT m.*, (p."optedOut" OR EXISTS (SELECT 1 FROM "forcemultiplier"."Person" shared WHERE shared."orgId"=p."orgId" AND shared.email=m."normalizedEmail" AND shared."optedOut" AND shared."mergedIntoId" IS NULL)) AS "currentOptedOut", p.id AS "currentPersonId", (COALESCE(${fieldMatch}, FALSE) OR p.unavailable OR EXISTS (
         SELECT 1 FROM "forcemultiplier"."Person" shared WHERE shared."orgId"=p."orgId"
           AND shared.email=m."normalizedEmail" AND shared.unavailable AND shared."mergedIntoId" IS NULL
-      )) AS "fieldExcluded"
+      )) AS "fieldExcluded",
+      EXISTS (
+        SELECT 1 FROM "forcemultiplier"."PersonEmail" pe
+        JOIN "forcemultiplier"."Suppression" s ON s.email = pe.email
+        WHERE pe."personId" = p.id
+          AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
+          AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
+            WHERE consent.email = m."normalizedEmail" AND consent.status = 'completed'
+              AND consent."consentAt" > COALESCE(s."occurredAt", s."createdAt") AND consent."createdAt" > s."createdAt")
+      ) AS "aliasSuppressed"
       FROM "forcemultiplier"."AudienceMember" m
       JOIN "forcemultiplier"."Person" original ON original.id = m."personId"
       JOIN "forcemultiplier"."Person" p ON p.id = COALESCE(original."mergedIntoId", original.id)
@@ -424,7 +434,8 @@ function recipientBaseCteSql(
       SELECT m."normalizedEmail" AS email${payloadSelect},
         COUNT(*) AS "sourceRows",
         BOOL_OR(m."optedOut" OR m."currentOptedOut") AS "optedOut",
-        BOOL_AND(m."fieldExcluded") AS "fieldExcluded"
+        BOOL_AND(m."fieldExcluded") AS "fieldExcluded",
+        BOOL_OR(m."aliasSuppressed") AS "aliasSuppressed"
       FROM candidates m
       GROUP BY m."normalizedEmail"
     ), evaluated AS (
@@ -437,16 +448,7 @@ function recipientBaseCteSql(
         (EXISTS (
           SELECT 1 FROM "forcemultiplier"."Suppression" s
           WHERE s.email = i.email AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
-        ) OR EXISTS (
-          SELECT 1 FROM candidates c
-          JOIN "forcemultiplier"."PersonEmail" pe ON pe."personId" = c."currentPersonId"
-          JOIN "forcemultiplier"."Suppression" s ON s.email = pe.email
-          WHERE c."normalizedEmail" = i.email
-            AND s.kind IN ('global_unsubscribe', 'marketing_unsubscribe')
-            AND NOT EXISTS (SELECT 1 FROM "forcemultiplier"."MarketingResubscription" consent
-              WHERE consent.email=i.email AND consent.status='completed'
-                AND consent."consentAt">COALESCE(s."occurredAt",s."createdAt") AND consent."createdAt">s."createdAt")
-        ) OR EXISTS (
+        ) OR i."aliasSuppressed" OR EXISTS (
           SELECT 1 FROM "forcemultiplier"."UnsubscribeEvent" u
           WHERE LOWER(u.email) = i.email
             AND NOT EXISTS (
@@ -1510,7 +1512,7 @@ export async function campaignSendStep(id?: string) {
       return db.campaignSend.findUnique({ where: { id: send.id } });
     }
 
-    // status === "sending": loop Mailgun batches of up to 500 recipients within a 45s budget.
+    // status === "sending": dispatch up to 4 concurrent Mailgun batches of 1,000 recipients within a 180s budget.
     const mailgun = await mailgunStatus();
     const sendingDomain = resolveMailgunSendingDomain(
       send.fromEmail,
@@ -1551,12 +1553,12 @@ export async function campaignSendStep(id?: string) {
     ];
 
     while (Date.now() < deadline) {
-      const batch = await db.campaignRecipient.findMany({
+      const selected = await db.campaignRecipient.findMany({
         where: { sendId: send.id, status: "selected" },
         orderBy: { email: "asc" },
-        take: MAILGUN_BATCH_SIZE,
+        take: MAILGUN_BATCH_SIZE * MAILGUN_BATCH_CONCURRENCY,
       });
-      if (!batch.length) {
+      if (!selected.length) {
         await db.$transaction([
           db.campaign.update({
             where: { id: send.campaignId },
@@ -1576,7 +1578,7 @@ export async function campaignSendStep(id?: string) {
       }
       const blocked = await suppressedEmailsInBatch(
         send.id,
-        batch.map((recipient) => recipient.email),
+        selected.map((recipient) => recipient.email),
         send.serviceNotice,
       );
       if (blocked.size) {
@@ -1589,7 +1591,7 @@ export async function campaignSendStep(id?: string) {
           data: { status: "suppressed" },
         });
       }
-      const deliverable = batch.filter(
+      const deliverable = selected.filter(
         (recipient) => !blocked.has(recipient.email),
       );
       if (!deliverable.length) continue;
@@ -1603,54 +1605,86 @@ export async function campaignSendStep(id?: string) {
           409,
         );
 
-      try {
-        const result = await sendMailgunBatch({
-          domain: sendingDomain,
-          from: `${send.fromName} <${send.fromEmail}>`,
-          subject: send.subject,
-          html: instrumented.html,
-          replyTo: send.replyToEmail,
-          headers,
-          variables: { send_id: send.id },
-          tags,
-          recipients: deliverable.map((recipient) => ({
-            email: recipient.email,
-            variables: buildMailgunRecipientVariables(
-              recipient,
-              prepared.slots,
-              send.id,
-              send.serviceNotice,
-            ),
-          })),
-        });
-        await db.campaignRecipient.updateMany({
-          where: {
-            sendId: send.id,
-            email: { in: deliverable.map((recipient) => recipient.email) },
-            status: "selected",
-          },
-          data: {
-            status: "submitted",
-            providerEmailId: result.id,
-          },
-        });
-      } catch (error) {
-        if (error instanceof MailgunRateLimitError || transientError(error)) {
-          const retryMs =
-            error instanceof MailgunRateLimitError && error.retryAfterSeconds
-              ? Math.min(300, Math.max(5, error.retryAfterSeconds)) * 1000
-              : 30_000;
-          await db.campaignSend.updateMany({
-            where: { id: send.id, leaseUntil: lease },
+      const batches = Array.from(
+        { length: Math.ceil(deliverable.length / MAILGUN_BATCH_SIZE) },
+        (_, i) =>
+          deliverable.slice(
+            i * MAILGUN_BATCH_SIZE,
+            (i + 1) * MAILGUN_BATCH_SIZE,
+          ),
+      );
+
+      const outcomes = await Promise.allSettled(
+        batches.map(async (batch) => {
+          const result = await sendMailgunBatch({
+            domain: sendingDomain,
+            from: `${send.fromName} <${send.fromEmail}>`,
+            subject: send.subject,
+            html: instrumented.html,
+            replyTo: send.replyToEmail,
+            headers,
+            variables: { send_id: send.id },
+            tags,
+            recipients: batch.map((recipient) => ({
+              email: recipient.email,
+              variables: buildMailgunRecipientVariables(
+                recipient,
+                prepared.slots,
+                send.id,
+                send.serviceNotice,
+              ),
+            })),
+          });
+          await db.campaignRecipient.updateMany({
+            where: {
+              sendId: send.id,
+              email: { in: batch.map((recipient) => recipient.email) },
+              status: "selected",
+            },
             data: {
-              error:
-                "Temporary Mailgun or network issue. Retrying remaining batches automatically.",
-              leaseUntil: new Date(Date.now() + retryMs),
+              status: "submitted",
+              providerEmailId: result.id,
             },
           });
-          return db.campaignSend.findUnique({ where: { id: send.id } });
-        }
-        throw error;
+        }),
+      );
+
+      const failures = outcomes
+        .filter(
+          (outcome): outcome is PromiseRejectedResult =>
+            outcome.status === "rejected",
+        )
+        .map((outcome) => outcome.reason);
+      if (failures.length) {
+        const fatal = failures.find(
+          (error) =>
+            !(error instanceof MailgunRateLimitError) && !transientError(error),
+        );
+        if (fatal) throw fatal;
+        const retrySeconds = failures.reduce<number | null>((max, error) => {
+          if (
+            error instanceof MailgunRateLimitError &&
+            error.retryAfterSeconds !== null
+          ) {
+            return max === null
+              ? error.retryAfterSeconds
+              : Math.max(max, error.retryAfterSeconds);
+          }
+          return max;
+        }, null);
+        const retryMs =
+          retrySeconds !== null
+            ? Math.min(300, Math.max(5, retrySeconds)) * 1000
+            : 30_000;
+        await db.campaignSend.updateMany({
+          where: { id: send.id, leaseUntil: lease },
+          data: {
+            error:
+              "Temporary Mailgun or network issue. Retrying remaining batches automatically.",
+            leaseUntil: new Date(Date.now() + retryMs),
+          },
+        });
+        return db.campaignSend.findUnique({ where: { id: send.id } });
       }
     }
 

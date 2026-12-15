@@ -1028,11 +1028,11 @@ async function runMockBenchmark(options: BenchOptions) {
       `  Continuous wall time:             ${fmtDuration(sendingWallMs)} (${Math.round(throughputPerSec).toLocaleString()} rec/s | ${Math.round(throughputPerSec * 60).toLocaleString()} rec/min)`,
     );
     console.log(
-      `  Steps (45s budget windows):       ${stepDurationsMs.length} (projected 1-min Vercel Cron time: ${fmtDuration(cronProjectedMs)})`,
+      `  Steps (180s budget windows):      ${stepDurationsMs.length} (projected 1-min Vercel Cron time: ${fmtDuration(cronProjectedMs)})`,
     );
     console.log("  Per-operation breakdown:");
     console.log(
-      `    findMany (next 500 selected):   ${fmtMs(findStats.totalMs).padStart(8)} (${pct(findStats.totalMs, sendingWallMs).padStart(5)}) | avg ${fmtMs(findStats.avgMs)}, p50 ${fmtMs(findStats.p50Ms)}, p95 ${fmtMs(findStats.p95Ms)}`,
+      `    findMany (selected batches):    ${fmtMs(findStats.totalMs).padStart(8)} (${pct(findStats.totalMs, sendingWallMs).padStart(5)}) | avg ${fmtMs(findStats.avgMs)}, p50 ${fmtMs(findStats.p50Ms)}, p95 ${fmtMs(findStats.p95Ms)}`,
     );
     if (earlyFindAvg !== null && lateFindAvg !== null) {
       console.log(

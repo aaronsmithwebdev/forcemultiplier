@@ -241,6 +241,7 @@ model AudienceMember {
   @@id([runId, personId])
   @@unique([runId, deliveryKey])
   @@index([runId, normalizedEmail])
+  @@index([personId])
   @@schema("forcemultiplier")
 }
 
@@ -253,6 +254,7 @@ model ManualAudienceMember {
   createdAt  DateTime @default(now())
 
   @@id([audienceId, email])
+  @@index([personId])
   @@schema("forcemultiplier")
 }
 
@@ -657,7 +659,8 @@ model CampaignRecipient {
   @@id([sendId, email])
   @@unique([sendId, trackingKey])
   @@index([email])
-  @@index([sendId, status])
+  @@index([sendId, status, email])
+  @@index([personId])
   @@index([providerEmailId])
   @@schema("forcemultiplier")
 }
@@ -824,6 +827,7 @@ model FunraisinParticipant {
   registrations FunraisinRegistration[]
 
   @@index([salesforceId])
+  @@index([personId])
   @@schema("forcemultiplier")
 }
 
@@ -871,6 +875,7 @@ model FunraisinDonation {
 
   @@index([eventId, salesforceId])
   @@index([salesforceId])
+  @@index([personId])
   @@schema("forcemultiplier")
 }
 
@@ -947,6 +952,7 @@ model PersonSource {
   createdAt DateTime @default(now())
 
   @@id([orgId, source, sourceId])
+  @@index([personId])
   @@schema("forcemultiplier")
 }
 

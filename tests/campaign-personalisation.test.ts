@@ -122,6 +122,8 @@ test("preview candidates use the production audience precedence and all exclusio
     query.sql,
     /JOIN "forcemultiplier"\."Suppression" s ON s\.email = pe\.email/,
   );
+  assert.doesNotMatch(query.sql, /FROM candidates c\b/);
+  assert.match(query.sql, /BOOL_OR\(m\."aliasSuppressed"\)/);
   assert.match(query.sql, /BOOL_AND\(m\."fieldExcluded"\)/);
   assert.match(query.sql, /ARRAY_AGG\(m\.name ORDER BY m\."fieldExcluded"/);
   assert.match(query.sql, /ARRAY_AGG\(m\.data ORDER BY m\."fieldExcluded"/);
