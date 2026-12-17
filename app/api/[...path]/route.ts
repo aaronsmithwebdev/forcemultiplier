@@ -218,6 +218,25 @@ import {
   type RecipientFilter,
 } from "@/lib/campaign-results";
 import { APPLE_FEED_ID, refreshAppleIpFeed } from "@/lib/campaign-tracking";
+import {
+  aiAdminState,
+  aiPublicStatus,
+  deleteAiProviderConfig,
+  getStoredProviderCredentials,
+  isAiProvider,
+  recordAiProviderCheck,
+  saveAiProviderConfig,
+  saveAiWorkspaceSettings,
+  type AiProvider,
+} from "@/lib/ai/config";
+import { testAiProviderConnection } from "@/lib/ai/providers";
+import {
+  clearAiConversation,
+  generateStandaloneBanner,
+  getAiConversationHistory,
+  revertAiMessage,
+  type AiScope,
+} from "@/lib/ai/chat";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -1268,6 +1287,162 @@ async function handle(
     }
     if (key === "mailgun/status" && method === "GET")
       return json(await mailgunStatus());
+    if (key === "ai/status" && method === "GET") {
+      return json(await aiPublicStatus());
+    }
+    if (key === "ai/config" && method === "GET") {
+      ensureAdmin(user);
+      return json(await aiAdminState());
+    }
+    if (
+      p[0] === "ai" &&
+      p[1] === "config" &&
+      p[2] === "providers" &&
+      isAiProvider(p[3])
+    ) {
+      ensureAdmin(user);
+      const provider: AiProvider = p[3];
+      if (!p[4] && method === "PUT") {
+        const data = z
+          .object({
+            apiKey: z.string().trim().max(512).optional(),
+            chatModel: z.string().trim().min(1).max(160),
+            imageModel: z.string().trim().min(1).max(160),
+          })
+          .parse(await body(request));
+        return json(
+          await saveAiProviderConfig({
+            provider,
+            apiKey: data.apiKey,
+            chatModel: data.chatModel,
+            imageModel: data.imageModel,
+          }),
+        );
+      }
+      if (!p[4] && method === "DELETE") {
+        return json(await deleteAiProviderConfig(provider));
+      }
+      if (p[4] === "test" && !p[5] && method === "POST") {
+        const creds = await getStoredProviderCredentials(provider);
+        try {
+          const result = await testAiProviderConnection({
+            provider: creds.provider,
+            apiKey: creds.apiKey,
+            model: creds.chatModel,
+          });
+          await recordAiProviderCheck(provider, null);
+          return json({
+            ok: true,
+            reply: result.reply,
+            state: await aiAdminState(),
+          });
+        } catch (cause) {
+          const safe = publicError(cause);
+          await recordAiProviderCheck(provider, safe.error);
+          throw cause;
+        }
+      }
+    }
+    if (key === "ai/config/settings" && method === "PUT") {
+      ensureAdmin(user);
+      const hexColor = z
+        .string()
+        .trim()
+        .regex(/^#[0-9a-f]{6}$/i)
+        .optional()
+        .or(z.literal(""));
+      const data = z
+        .object({
+          chatProvider: z
+            .enum(["openrouter", "openai", "gemini"])
+            .nullable()
+            .optional(),
+          imageProvider: z
+            .enum(["openrouter", "openai", "gemini"])
+            .nullable()
+            .optional(),
+          dailyLimit: z.number().int().min(0).max(5000),
+          imageDailyLimit: z.number().int().min(0).max(1000),
+          brandColors: z
+            .object({
+              primary: hexColor,
+              accent: hexColor,
+              background: hexColor,
+              surface: hexColor,
+              text: hexColor,
+            })
+            .optional(),
+          brandVoice: z.string().max(2000).optional(),
+        })
+        .parse(await body(request));
+      return json(
+        await saveAiWorkspaceSettings({
+          chatProvider: data.chatProvider ?? null,
+          imageProvider: data.imageProvider ?? null,
+          dailyLimit: data.dailyLimit,
+          imageDailyLimit: data.imageDailyLimit,
+          brandColors: data.brandColors ?? {},
+          brandVoice: data.brandVoice ?? "",
+        }),
+      );
+    }
+    if (key === "ai/conversations") {
+      const campaignId = params.get("campaignId")?.trim() || "";
+      const templateId = params.get("templateId")?.trim() || "";
+      if (Boolean(campaignId) === Boolean(templateId)) {
+        throw new AppError("Provide either campaignId or templateId.", 400);
+      }
+      const scope: AiScope = campaignId
+        ? { kind: "campaign", id: campaignId }
+        : { kind: "template", id: templateId };
+      if (method === "GET") {
+        return json({ messages: await getAiConversationHistory(scope) });
+      }
+      if (method === "DELETE") {
+        return json(await clearAiConversation(scope));
+      }
+    }
+    if (
+      p[0] === "ai" &&
+      p[1] === "messages" &&
+      p[2] &&
+      p[3] === "revert" &&
+      !p[4] &&
+      method === "POST"
+    ) {
+      return json(await revertAiMessage(p[2], user.id));
+    }
+    if (key === "ai/banners" && method === "POST") {
+      const data = z
+        .object({
+          campaignId: z.string().min(1).max(64).optional(),
+          templateId: z.string().min(1).max(64).optional(),
+          prompt: z.string().trim().min(3).max(2000),
+          alt: z.string().trim().max(240).optional(),
+          aspectRatio: z.enum(["16:9", "21:9", "4:3", "1:1"]).default("16:9"),
+          referenceImageUrl: z
+            .url({ protocol: /^https$/ })
+            .max(2048)
+            .optional(),
+        })
+        .refine((v) => Boolean(v.campaignId) !== Boolean(v.templateId), {
+          message: "Provide either campaignId or templateId.",
+        })
+        .parse(await body(request));
+      const scope: AiScope = data.campaignId
+        ? { kind: "campaign", id: data.campaignId }
+        : { kind: "template", id: data.templateId! };
+      return json(
+        await generateStandaloneBanner({
+          scope,
+          userId: user.id,
+          prompt: data.prompt,
+          alt: data.alt,
+          aspectRatio: data.aspectRatio,
+          referenceImageUrl: data.referenceImageUrl,
+        }),
+      );
+    }
     if (key === "settings" && method === "GET") {
       ensureAdmin(user);
       return json(await workspaceSettingsState());

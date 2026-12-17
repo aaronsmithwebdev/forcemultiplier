@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Eye } from "lucide-react";
+import { ArrowLeft, ArrowRight, Eye, Sparkles } from "lucide-react";
 import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { MergeTag, TemplateContent } from "@templatical/types";
 import type { ImportReport } from "@templatical/import-html";
@@ -26,6 +26,7 @@ import {
   MergeTagPickerModal,
   useMergeTagPicker,
 } from "./merge-tag-picker";
+import { AiAssistantDrawer } from "./ai-assistant-drawer";
 
 export function CampaignEditor({ id, email }: { id: string; email: string }) {
   const router = useRouter();
@@ -55,6 +56,14 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
   );
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewError, setPreviewError] = useState("");
+  const [aiOpen, setAiOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("ai") === "1") {
+      setAiOpen(true);
+    }
+  }, []);
   const {
     request: mergeTagRequest,
     bindContainer: bindMergeTagContainer,
@@ -310,6 +319,22 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
     }
   }
 
+  async function handleAiApplyContent(nextContent: TemplateContent) {
+    if (!editorRef.current) return;
+    editorRef.current.setContent(nextContent);
+    historyRef.current.record(nextContent);
+    setDesignContent(nextContent);
+    setError("");
+  }
+
+  async function handleAiApplyMetadata(metadata: {
+    subject?: string;
+    preheader?: string;
+  }) {
+    await flushPendingSave();
+    await api(`campaigns/${id}`, "PATCH", metadata);
+  }
+
   async function saveAsTemplate() {
     if (!editorRef.current) return;
     setSavingTemplate(true);
@@ -347,9 +372,18 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
         >
           <ArrowLeft size={15} /> Campaigns
         </Link>
-        <span>
-          <Eye size={15} /> Changes auto-save; tests need saved send settings
-        </span>
+        <div className="template-editor-toolbar-right">
+          <span>
+            <Eye size={15} /> Changes auto-save; tests need saved send settings
+          </span>
+          <Button
+            variant={aiOpen ? "" : "secondary"}
+            className="ai-toolbar-toggle"
+            onClick={() => setAiOpen((prev) => !prev)}
+          >
+            <Sparkles size={15} /> AI Assistant
+          </Button>
+        </div>
       </div>
       <CampaignSteps
         id={id}
@@ -381,9 +415,21 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
         </section>
       )}
       <MergeTagHelp />
-      <div className="template-editor-frame">
-        {loading && <Loading />}
-        <div ref={container} className="templatical-container" />
+      <div className={`template-editor-workspace ${aiOpen ? "ai-open" : ""}`}>
+        <div className="template-editor-frame">
+          {loading && <Loading />}
+          <div ref={container} className="templatical-container" />
+        </div>
+        <AiAssistantDrawer
+          scope={{ kind: "campaign", id }}
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          getCurrentContent={() =>
+            editorRef.current?.getContent() ?? designContent
+          }
+          onApplyContent={(next) => void handleAiApplyContent(next)}
+          onApplyMetadata={handleAiApplyMetadata}
+        />
       </div>
       <MergeTagPickerModal
         request={mergeTagRequest}

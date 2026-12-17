@@ -17,6 +17,7 @@ import type { FieldBackfill } from "@/lib/mirror-field-input";
 import { FieldBrowser } from "./field-browser";
 import { ContactQueryBuilder } from "./query-builder";
 import type { QueryGroup } from "@/lib/query-builder";
+import { AiProviderSettings } from "./ai-provider-settings";
 type Connection = {
   provider: string;
   clientId: string;
@@ -103,6 +104,7 @@ export function Connections() {
           ))}
           <MailgunCard />
           <FunraisinCard />
+          <AiProviderSettings />
         </div>
       )}
       <div className="info-strip">

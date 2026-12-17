@@ -2,12 +2,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import { ArrowLeft, Braces } from "lucide-react";
+import { ArrowLeft, Braces, Sparkles } from "lucide-react";
 import { templateMediaProvider } from "./template-media";
 import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { MergeTag, TemplateContent } from "@templatical/types";
 import "@templatical/editor/style.css";
-import { api, Loading, Notice } from "./common";
+import { api, Button, Loading, Notice } from "./common";
+import { EditorUndoStack } from "@/lib/editor-history";
+import { AiAssistantDrawer } from "./ai-assistant-drawer";
 import {
   AUTO_SAVE_DEBOUNCE_MS,
   createSaveSerializer,
@@ -25,6 +27,7 @@ export function TemplateEditor({ id }: { id: string }) {
   const router = useRouter();
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<TemplaticalEditor | null>(null);
+  const historyRef = useRef(new EditorUndoStack<TemplateContent>());
   const saveSerializerRef = useRef<SaveSerializer<
     [string, Partial<{ name: string; content: TemplateContent }>],
     unknown
@@ -32,6 +35,14 @@ export function TemplateEditor({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
+  const [aiOpen, setAiOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("ai") === "1") {
+      setAiOpen(true);
+    }
+  }, []);
   const {
     request: mergeTagRequest,
     bindContainer: bindMergeTagContainer,
@@ -107,6 +118,7 @@ export function TemplateEditor({ id }: { id: string }) {
         stopIssueTooltips = customizeTemplaticalEditor(
           container.current,
           instance,
+          { history: historyRef.current },
         );
         stopMergeTagCapture = bindMergeTagContainer(container.current);
         setLoading(false);
@@ -163,22 +175,47 @@ export function TemplateEditor({ id }: { id: string }) {
       });
   }
 
+  function handleAiApplyContent(nextContent: TemplateContent) {
+    if (!editorRef.current) return;
+    editorRef.current.setContent(nextContent);
+    historyRef.current.record(nextContent);
+    setError("");
+  }
+
   return (
     <div className="template-editor-page">
       <div className="template-editor-toolbar">
         <Link href="/templates" className="back-link" onClick={handleBackClick}>
           <ArrowLeft size={15} /> Template library
         </Link>
-        <span>
-          <Braces size={15} /> Changes auto-save · Type <code>{"{{"}</code> to
-          insert a personalised field
-        </span>
+        <div className="template-editor-toolbar-right">
+          <span>
+            <Braces size={15} /> Changes auto-save · Type <code>{"{{"}</code> to
+            insert a personalised field
+          </span>
+          <Button
+            variant={aiOpen ? "" : "secondary"}
+            className="ai-toolbar-toggle"
+            onClick={() => setAiOpen((prev) => !prev)}
+          >
+            <Sparkles size={15} /> AI Assistant
+          </Button>
+        </div>
       </div>
       <Notice message={error} />
       <MergeTagHelp />
-      <div className="template-editor-frame">
-        {loading && <Loading />}
-        <div ref={container} className="templatical-container" />
+      <div className={`template-editor-workspace ${aiOpen ? "ai-open" : ""}`}>
+        <div className="template-editor-frame">
+          {loading && <Loading />}
+          <div ref={container} className="templatical-container" />
+        </div>
+        <AiAssistantDrawer
+          scope={{ kind: "template", id }}
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          getCurrentContent={() => editorRef.current?.getContent() ?? null}
+          onApplyContent={handleAiApplyContent}
+        />
       </div>
       <MergeTagPickerModal
         request={mergeTagRequest}

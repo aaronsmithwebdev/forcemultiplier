@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Plus,
   Search,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { api, Button, Empty, Heading, Loading, Notice } from "./common";
@@ -112,15 +113,17 @@ export function Campaigns() {
       `${row.name} ${row.subject}`.toLowerCase().includes(search.toLowerCase()),
   );
 
-  async function create() {
-    setBusy("create");
+  async function create(startWithAi = false) {
+    setBusy(startWithAi ? "create-ai" : "create");
     setError("");
     try {
       const campaign = await api("campaigns", "POST", {
         name,
         ...(templateId ? { templateId } : {}),
       });
-      window.location.assign(`/campaigns/${campaign.id}/design`);
+      window.location.assign(
+        `/campaigns/${campaign.id}/design${startWithAi ? "?ai=1" : ""}`,
+      );
     } catch (cause) {
       setError((cause as Error).message);
       setBusy("");
@@ -190,9 +193,17 @@ export function Campaigns() {
               Cancel
             </Button>
             <Button
+              variant="secondary"
+              busy={busy === "create-ai"}
+              disabled={!name.trim() || Boolean(busy)}
+              onClick={() => void create(true)}
+            >
+              <Sparkles size={15} /> Start with AI
+            </Button>
+            <Button
               busy={busy === "create"}
-              disabled={!name.trim()}
-              onClick={() => void create()}
+              disabled={!name.trim() || Boolean(busy)}
+              onClick={() => void create(false)}
             >
               Continue to design
             </Button>

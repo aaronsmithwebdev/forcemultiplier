@@ -494,13 +494,14 @@ model ArchivedImage {
 }
 
 model EmailTemplate {
-  id        String                  @id @default(cuid())
-  name      String
-  content   Json
-  createdBy String
-  createdAt DateTime                @default(now())
-  updatedAt DateTime                @updatedAt
-  revisions EmailTemplateRevision[]
+  id             String                  @id @default(cuid())
+  name           String
+  content        Json
+  createdBy      String
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  revisions      EmailTemplateRevision[]
+  aiConversation AiConversation?
 
   @@index([updatedAt])
   @@schema("forcemultiplier")
@@ -561,6 +562,7 @@ model Campaign {
   updatedAt            DateTime           @updatedAt
   send                 CampaignSend?
   revisions            CampaignRevision[]
+  aiConversation       AiConversation?
 
   @@index([footerId])
   @@index([sourceArchiveId])
@@ -725,8 +727,64 @@ model WorkspaceSettings {
   resendCleanupLastRunAt     DateTime?
   resendCleanupLastDeleted   Int       @default(0)
   resendCleanupError         String?
+  aiChatProvider             String?
+  aiImageProvider            String?
+  aiDailyLimit               Int       @default(100)
+  aiImageDailyLimit          Int       @default(25)
+  brandColors                Json?
+  brandVoice                 String?   @db.Text
   updatedAt                  DateTime  @updatedAt
 
+  @@schema("forcemultiplier")
+}
+
+model AiProviderConfig {
+  provider        String    @id
+  encryptedApiKey String
+  chatModel       String
+  imageModel      String
+  checkedAt       DateTime?
+  error           String?
+  updatedAt       DateTime  @updatedAt
+
+  @@schema("forcemultiplier")
+}
+
+model AiConversation {
+  id         String         @id @default(cuid())
+  campaignId String?        @unique
+  campaign   Campaign?      @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  templateId String?        @unique
+  template   EmailTemplate? @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  messages   AiMessage[]
+
+  @@schema("forcemultiplier")
+}
+
+model AiMessage {
+  id                String         @id @default(cuid())
+  conversationId    String
+  conversation      AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role              String
+  text              String         @db.Text
+  createdBy         String?
+  provider          String?
+  model             String?
+  generatedImages   Json?
+  suggestedMetadata Json?
+  designApplied     Boolean        @default(false)
+  designSummary     String?
+  beforeContent     Json?
+  afterContent      Json?
+  inputTokens       Int            @default(0)
+  outputTokens      Int            @default(0)
+  imageCount        Int            @default(0)
+  createdAt         DateTime       @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([createdAt])
   @@schema("forcemultiplier")
 }
 

@@ -1,0 +1,88 @@
+import { NextRequest } from "next/server";
+import { z } from "zod";
+import type { TemplateContent } from "@templatical/types";
+import { requireSession } from "@/lib/auth";
+import { publicError } from "@/lib/errors";
+import { checkOrigin } from "@/lib/security";
+import { runAiChatTurn, type AiScope, type AiStreamEvent } from "@/lib/ai/chat";
+
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
+const chatBodySchema = z
+  .object({
+    campaignId: z.string().min(1).max(64).optional(),
+    templateId: z.string().min(1).max(64).optional(),
+    message: z.string().trim().min(1).max(4000),
+    currentContent: z.object({
+      settings: z.record(z.string(), z.unknown()),
+      blocks: z.array(z.unknown()),
+    }),
+    referenceImageUrl: z
+      .url({ protocol: /^https$/ })
+      .max(2048)
+      .optional(),
+  })
+  .refine((data) => Boolean(data.campaignId) !== Boolean(data.templateId), {
+    message: "Provide either campaignId or templateId.",
+  });
+
+export async function POST(request: NextRequest) {
+  try {
+    checkOrigin(request);
+    const user = await requireSession();
+    const raw = await request.json();
+    const data = chatBodySchema.parse(raw);
+    const scope: AiScope = data.campaignId
+      ? { kind: "campaign", id: data.campaignId }
+      : { kind: "template", id: data.templateId! };
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const emit = (event: AiStreamEvent) => {
+          try {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
+            );
+          } catch {
+            // Client disconnected.
+          }
+        };
+        try {
+          await runAiChatTurn(
+            {
+              scope,
+              userId: user.id,
+              message: data.message,
+              currentContent: data.currentContent as unknown as TemplateContent,
+              referenceImageUrl: data.referenceImageUrl,
+            },
+            emit,
+          );
+        } catch (cause) {
+          const safe = publicError(cause);
+          emit({ type: "error", error: safe.error });
+        } finally {
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+    });
+
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  } catch (cause) {
+    const safe = publicError(cause);
+    return Response.json({ error: safe.error }, { status: safe.status });
+  }
+}

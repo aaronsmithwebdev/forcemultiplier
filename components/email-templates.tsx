@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { FilePenLine, Plus, Search, Trash2 } from "lucide-react";
+import { FilePenLine, Plus, Search, Sparkles, Trash2 } from "lucide-react";
 import { api, Button, Empty, Heading, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
 
@@ -30,14 +30,16 @@ export function EmailTemplates() {
     row.name.toLowerCase().includes(search.toLowerCase()),
   );
 
-  async function create() {
-    setBusy("create");
+  async function create(startWithAi = false) {
+    setBusy(startWithAi ? "create-ai" : "create");
     setError("");
     try {
       const template = await api("templates", "POST", {
         name: "Untitled email",
       });
-      window.location.assign(`/templates/${template.id}`);
+      window.location.assign(
+        `/templates/${template.id}${startWithAi ? "?ai=1" : ""}`,
+      );
     } catch (e) {
       setError((e as Error).message);
       setBusy("");
@@ -64,9 +66,23 @@ export function EmailTemplates() {
       <Heading
         title="Email templates"
         action={
-          <Button busy={busy === "create"} onClick={() => void create()}>
-            <Plus size={17} /> New template
-          </Button>
+          <div className="button-row">
+            <Button
+              variant="secondary"
+              busy={busy === "create-ai"}
+              disabled={Boolean(busy)}
+              onClick={() => void create(true)}
+            >
+              <Sparkles size={16} /> New with AI
+            </Button>
+            <Button
+              busy={busy === "create"}
+              disabled={Boolean(busy)}
+              onClick={() => void create(false)}
+            >
+              <Plus size={17} /> New template
+            </Button>
+          </div>
         }
       />
       <Notice message={error} />
