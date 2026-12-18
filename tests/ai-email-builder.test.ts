@@ -494,3 +494,53 @@ test("normalizeBrandPalettes handles multiple named palettes and legacy single-o
   assert.equal(migrated[0]!.id, "default");
   assert.equal(migrated[0]!.primary, "#256248");
 });
+
+test("normalizeAiTemplateContent preserves section callout borders and wrappers and renders valid MJML", async () => {
+  const { content } = normalizeAiTemplateContent(
+    {
+      settings: {
+        backgroundColor: "#ffffff",
+        width: 600,
+        textColor: "#333333",
+        linkColor: "#247c15",
+      },
+      blocks: [
+        {
+          type: "section",
+          columns: "1",
+          border: {
+            left: { width: 4, style: "solid", color: "#247C15" },
+          },
+          wrapper: {
+            backgroundColor: "#ffffff",
+            padding: { top: 12, right: 16, bottom: 12, left: 16 },
+          },
+          styles: {
+            backgroundColor: "#EDF6EB",
+            padding: { top: 16, right: 20, bottom: 16, left: 20 },
+          },
+          children: [
+            [
+              {
+                type: "paragraph",
+                content:
+                  "<p>Important supporter update inside a callout box.</p>",
+              },
+            ],
+          ],
+        },
+      ],
+    },
+    { allowedImageUrls: new Set() },
+  );
+
+  const section = content.blocks[0]!;
+  assert.equal(section.type, "section");
+  assert.equal(section.border?.left.width, 4);
+  assert.equal(section.border?.left.color, "#247c15");
+  assert.equal(section.border?.top.width, 0);
+  assert.equal(section.wrapper?.backgroundColor, "#ffffff");
+
+  const validation = await validateEmailDesign(content);
+  assert.equal(validation.ok, true, validation.errors.join("; "));
+});

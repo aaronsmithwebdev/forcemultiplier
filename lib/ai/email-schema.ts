@@ -3,6 +3,9 @@ import { lintTemplate } from "@templatical/quality";
 import {
   createDefaultTemplateContent,
   type Block,
+  type BorderSideValue,
+  type BorderStyle,
+  type BorderValue,
   type ButtonBlock,
   type ColumnLayout,
   type DividerBlock,
@@ -10,6 +13,7 @@ import {
   type ImageBlock,
   type ParagraphBlock,
   type SectionBlock,
+  type SectionWrapper,
   type SpacerBlock,
   type SpacingValue,
   type TableBlock,
@@ -60,6 +64,58 @@ function normalizeSpacing(
     right: num(obj.right, fallback.right, 0, 200),
     bottom: num(obj.bottom, fallback.bottom, 0, 200),
     left: num(obj.left, fallback.left, 0, 200),
+  };
+}
+
+function normalizeBorderSide(value: unknown): BorderSideValue {
+  if (!value || typeof value !== "object") {
+    return { width: 0, style: "solid", color: "#cccccc" };
+  }
+  const obj = value as Record<string, unknown>;
+  const width = num(obj.width, 0, 0, 16);
+  const style: BorderStyle =
+    typeof obj.style === "string" && VALID_LINE_STYLES.has(obj.style)
+      ? (obj.style as BorderStyle)
+      : "solid";
+  const color = normalizeColor(obj.color, "#cccccc") ?? "#cccccc";
+  return { width, style, color };
+}
+
+function normalizeBorder(value: unknown): BorderValue | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  const border: BorderValue = {
+    top: normalizeBorderSide(obj.top),
+    right: normalizeBorderSide(obj.right),
+    bottom: normalizeBorderSide(obj.bottom),
+    left: normalizeBorderSide(obj.left),
+  };
+  if (
+    border.top.width === 0 &&
+    border.right.width === 0 &&
+    border.bottom.width === 0 &&
+    border.left.width === 0
+  ) {
+    return undefined;
+  }
+  return border;
+}
+
+function normalizeSectionWrapper(value: unknown): SectionWrapper | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const obj = value as Record<string, unknown>;
+  const backgroundColor = normalizeColor(obj.backgroundColor);
+  const padding =
+    obj.padding !== undefined ? normalizeSpacing(obj.padding) : undefined;
+  const borderRadius =
+    typeof obj.borderRadius === "number" && obj.borderRadius > 0
+      ? num(obj.borderRadius, 0, 0, 32)
+      : undefined;
+  if (!backgroundColor && !padding && !borderRadius) return undefined;
+  return {
+    ...(backgroundColor ? { backgroundColor } : {}),
+    ...(padding ? { padding } : {}),
+    ...(borderRadius ? { borderRadius } : {}),
   };
 }
 
@@ -254,6 +310,9 @@ function normalizeLeafBlock(
       ...(typeof raw.borderRadius === "number" && raw.borderRadius > 0
         ? { borderRadius: num(raw.borderRadius, 0, 0, 48) }
         : {}),
+      ...(normalizeBorder(raw.border)
+        ? { border: normalizeBorder(raw.border) }
+        : {}),
       ...(typeof raw.linkUrl === "string" && raw.linkUrl.trim()
         ? { linkUrl: sanitizeLinkUrl(raw.linkUrl) }
         : {}),
@@ -284,6 +343,9 @@ function normalizeLeafBlock(
         normalizeColor(raw.backgroundColor, "#256248", true) ?? "#256248",
       textColor: normalizeColor(raw.textColor, "#ffffff") ?? "#ffffff",
       borderRadius: num(raw.borderRadius, 6, 0, 48),
+      ...(normalizeBorder(raw.border)
+        ? { border: normalizeBorder(raw.border) }
+        : {}),
       fontSize: num(raw.fontSize, 15, 11, 28),
       buttonPadding: normalizeSpacing(raw.buttonPadding, {
         top: 12,
@@ -447,6 +509,9 @@ function normalizeSection(
       : {};
   const bg = normalizeColor(rawStyles.backgroundColor);
 
+  const border = normalizeBorder(raw.border);
+  const wrapper = normalizeSectionWrapper(raw.wrapper);
+
   const section: SectionBlock = {
     id: uniqueId(raw.id, ctx.seenIds),
     type: "section",
@@ -456,6 +521,8 @@ function normalizeSection(
     ...(typeof raw.borderRadius === "number" && raw.borderRadius > 0
       ? { borderRadius: num(raw.borderRadius, 0, 0, 32) }
       : {}),
+    ...(border ? { border } : {}),
+    ...(wrapper ? { wrapper } : {}),
     styles: {
       padding: normalizeSpacing(rawStyles.padding, {
         top: 16,

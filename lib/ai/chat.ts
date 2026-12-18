@@ -277,6 +277,7 @@ CRITICAL RULES FOR BUILDING EMAILS:
 3. When the user asks for a new email design, campaign, or hero banner, proactively call \`generate_banner_image\` first so the email has a custom, high-impact visual banner, then place its returned URL into an \`image\` block in \`update_email_design\`.
 4. Use \`mode: "replace"\` when building from a blank email or doing a full redesign. Use \`mode: "patch"\` with \`operations\` when modifying, adding, or removing specific sections of an existing design so untouched sections stay intact.
 5. Design with clean hierarchy, generous padding, high contrast, scannable paragraphs, clear CTA buttons, and mobile-friendly column layouts (\`columns\`: "1" | "2" | "3" | "2-1" | "1-2").
+   - For call-out boxes (e.g., light tinted box with a colored left accent stripe), set \`styles.backgroundColor\` to the tint color, add \`border: { top: {width:0,style:"solid",color:"#000000"}, right: {width:0,style:"solid",color:"#000000"}, bottom: {width:0,style:"solid",color:"#000000"}, left: {width:4,style:"solid",color:"#PRIMARY"} }\`, and optionally \`wrapper: { backgroundColor: "#ffffff", padding: {top:12,right:16,bottom:12,left:16} }\` so the callout box sits neatly inset on the white background.
 6. Every \`image\` block must have descriptive \`alt\` text. Use \`width: "full"\` for hero banners.
 7. Never use raw \`html\` blocks. Supported leaf blocks inside section columns (\`children: Block[][]\`):
    - \`title\`: { type: "title", content: string, level: 1|2|3|4, textAlign: "left"|"center"|"right", color?: "#hex", styles: { padding: {top,right,bottom,left} } }
@@ -296,6 +297,23 @@ ${JSON.stringify(input.currentContent)}
 }
 
 function buildTools(scopeKind: "campaign" | "template"): AiToolDefinition[] {
+  const borderSideSchema = {
+    type: "object",
+    properties: {
+      width: { type: "number" },
+      style: { type: "string", enum: ["solid", "dashed", "dotted"] },
+      color: { type: "string" },
+    },
+  };
+  const borderSchema = {
+    type: "object",
+    properties: {
+      top: borderSideSchema,
+      right: borderSideSchema,
+      bottom: borderSideSchema,
+      left: borderSideSchema,
+    },
+  };
   const sectionSchema = {
     type: "object",
     properties: {
@@ -304,6 +322,23 @@ function buildTools(scopeKind: "campaign" | "template"): AiToolDefinition[] {
       columns: { type: "string", enum: ["1", "2", "3", "2-1", "1-2"] },
       stackOnMobile: { type: "boolean" },
       borderRadius: { type: "number" },
+      border: borderSchema,
+      wrapper: {
+        type: "object",
+        properties: {
+          backgroundColor: { type: "string" },
+          borderRadius: { type: "number" },
+          padding: {
+            type: "object",
+            properties: {
+              top: { type: "number" },
+              right: { type: "number" },
+              bottom: { type: "number" },
+              left: { type: "number" },
+            },
+          },
+        },
+      },
       styles: {
         type: "object",
         properties: {
