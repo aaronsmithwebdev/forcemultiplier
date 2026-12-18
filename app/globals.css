@@ -458,12 +458,19 @@ summary {
   padding: 7px !important;
 }
 .main-content:has(.template-editor-page) {
-  max-width: none;
+  max-width: 100%;
+  min-width: 0;
   padding: 18px 22px 28px;
+}
+.template-editor-page {
+  max-width: 100%;
+  min-width: 0;
 }
 .template-editor-toolbar {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   min-height: 38px;
 }
@@ -618,6 +625,8 @@ summary {
   border: 1px solid var(--line);
   border-radius: 10px;
   min-height: 680px;
+  min-width: 0;
+  overflow-x: auto;
   position: relative;
 }
 .template-editor-frame > .loading {
@@ -4708,6 +4717,26 @@ a.results-link-url:hover {
 .ai-toolbar-toggle {
   padding: 7px 13px;
   font-size: 13px;
+  white-space: nowrap;
+}
+.ai-empty-banner {
+  align-items: center;
+  background: var(--mint);
+  border: 1px solid #cddfce;
+  border-radius: 8px;
+  color: var(--green-dark);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  padding: 9px 14px;
+}
+.ai-empty-banner > div {
+  align-items: center;
+  display: flex;
+  gap: 8px;
 }
 .template-editor-workspace {
   display: grid;

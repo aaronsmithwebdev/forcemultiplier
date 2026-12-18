@@ -377,11 +377,12 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
             <Eye size={15} /> Changes auto-save; tests need saved send settings
           </span>
           <Button
-            variant={aiOpen ? "" : "secondary"}
+            variant={aiOpen ? "secondary" : ""}
             className="ai-toolbar-toggle"
             onClick={() => setAiOpen((prev) => !prev)}
           >
-            <Sparkles size={15} /> AI Assistant
+            <Sparkles size={15} />{" "}
+            {aiOpen ? "Hide AI Assistant" : "AI Assistant"}
           </Button>
         </div>
       </div>
@@ -415,6 +416,26 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
         </section>
       )}
       <MergeTagHelp />
+      {!loading &&
+        !aiOpen &&
+        designContent &&
+        designContent.blocks.length === 0 && (
+          <div className="ai-empty-banner">
+            <div>
+              <Sparkles size={16} />
+              <span>
+                <strong>Build faster with AI:</strong> describe your email or
+                generate a custom banner image right from here.
+              </span>
+            </div>
+            <Button
+              className="ai-toolbar-toggle"
+              onClick={() => setAiOpen(true)}
+            >
+              <Sparkles size={15} /> Open AI Assistant
+            </Button>
+          </div>
+        )}
       <div className={`template-editor-workspace ${aiOpen ? "ai-open" : ""}`}>
         <div className="template-editor-frame">
           {loading && <Loading />}

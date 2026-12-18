@@ -36,6 +36,7 @@ export function TemplateEditor({ id }: { id: string }) {
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
+  const [isEmptyCanvas, setIsEmptyCanvas] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -102,6 +103,7 @@ export function TemplateEditor({ id }: { id: string }) {
               ),
             onRestored: () => setError(""),
           },
+          onChange: (content) => setIsEmptyCanvas(content.blocks.length === 0),
           onError: (cause) => setError(cause.message),
         });
         if (cancelled) {
@@ -115,6 +117,7 @@ export function TemplateEditor({ id }: { id: string }) {
           instance.unmount();
           return;
         }
+        setIsEmptyCanvas(instance.getContent().blocks.length === 0);
         stopIssueTooltips = customizeTemplaticalEditor(
           container.current,
           instance,
@@ -179,6 +182,7 @@ export function TemplateEditor({ id }: { id: string }) {
     if (!editorRef.current) return;
     editorRef.current.setContent(nextContent);
     historyRef.current.record(nextContent);
+    setIsEmptyCanvas(nextContent.blocks.length === 0);
     setError("");
   }
 
@@ -194,16 +198,31 @@ export function TemplateEditor({ id }: { id: string }) {
             insert a personalised field
           </span>
           <Button
-            variant={aiOpen ? "" : "secondary"}
+            variant={aiOpen ? "secondary" : ""}
             className="ai-toolbar-toggle"
             onClick={() => setAiOpen((prev) => !prev)}
           >
-            <Sparkles size={15} /> AI Assistant
+            <Sparkles size={15} />{" "}
+            {aiOpen ? "Hide AI Assistant" : "AI Assistant"}
           </Button>
         </div>
       </div>
       <Notice message={error} />
       <MergeTagHelp />
+      {!loading && !aiOpen && isEmptyCanvas && (
+        <div className="ai-empty-banner">
+          <div>
+            <Sparkles size={16} />
+            <span>
+              <strong>Build faster with AI:</strong> describe your template or
+              generate a custom banner image right from here.
+            </span>
+          </div>
+          <Button className="ai-toolbar-toggle" onClick={() => setAiOpen(true)}>
+            <Sparkles size={15} /> Open AI Assistant
+          </Button>
+        </div>
+      )}
       <div className={`template-editor-workspace ${aiOpen ? "ai-open" : ""}`}>
         <div className="template-editor-frame">
           {loading && <Loading />}
