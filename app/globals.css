@@ -5045,6 +5045,14 @@ a.results-link-url:hover {
   padding: 7px 8px;
   flex-wrap: wrap;
 }
+.ai-drawer-error {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 0;
+  background: #fafbf9;
+}
+.ai-drawer-error .notice {
+  margin: 0;
+}
 .ai-drawer-footer {
   border-top: 1px solid var(--line);
   display: flex;

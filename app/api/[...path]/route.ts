@@ -1454,7 +1454,7 @@ async function handle(
         .object({
           campaignId: z.string().min(1).max(64).optional(),
           templateId: z.string().min(1).max(64).optional(),
-          prompt: z.string().trim().min(3).max(2000),
+          prompt: z.string().trim().min(3).max(4000),
           alt: z.string().trim().max(240).optional(),
           aspectRatio: z.enum(["16:9", "21:9", "4:3", "1:1"]).default("16:9"),
           referenceImageUrl: z

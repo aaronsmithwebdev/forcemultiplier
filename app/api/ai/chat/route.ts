@@ -6,14 +6,18 @@ import { publicError } from "@/lib/errors";
 import { checkOrigin } from "@/lib/security";
 import { runAiChatTurn, type AiScope, type AiStreamEvent } from "@/lib/ai/chat";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 export const dynamic = "force-dynamic";
 
 const chatBodySchema = z
   .object({
     campaignId: z.string().min(1).max(64).optional(),
     templateId: z.string().min(1).max(64).optional(),
-    message: z.string().trim().min(1).max(4000),
+    message: z
+      .string()
+      .trim()
+      .min(1, "Enter a message for the AI assistant.")
+      .max(40000, "Message is too long (maximum 40,000 characters)."),
     currentContent: z.object({
       settings: z.record(z.string(), z.unknown()),
       blocks: z.array(z.unknown()),
@@ -33,7 +37,19 @@ export async function POST(request: NextRequest) {
     checkOrigin(request);
     const user = await requireSession();
     const raw = await request.json();
-    const data = chatBodySchema.parse(raw);
+    const parsed = chatBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      return Response.json(
+        {
+          error:
+            firstIssue?.message ||
+            "Could not process your request. Check your input and try again.",
+        },
+        { status: 400 },
+      );
+    }
+    const data = parsed.data;
     const scope: AiScope = data.campaignId
       ? { kind: "campaign", id: data.campaignId }
       : { kind: "template", id: data.templateId! };

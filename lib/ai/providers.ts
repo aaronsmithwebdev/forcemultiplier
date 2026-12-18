@@ -221,7 +221,7 @@ async function callOpenAiCompatibleChat(
       method: "POST",
       headers: openAiBaseHeaders(runtime),
       body: JSON.stringify(payload),
-      signal: options.signal ?? AbortSignal.timeout(55000),
+      signal: options.signal ?? AbortSignal.timeout(90000),
       cache: "no-store",
     },
   );
@@ -437,7 +437,7 @@ async function callGeminiChat(
       "x-goog-api-key": runtime.apiKey,
     },
     body: JSON.stringify(toGeminiPayload(messages, tools, options.maxTokens)),
-    signal: options.signal ?? AbortSignal.timeout(55000),
+    signal: options.signal ?? AbortSignal.timeout(90000),
     cache: "no-store",
   });
 
@@ -597,7 +597,7 @@ async function generateOpenAiImage(
       method: "POST",
       headers: { Authorization: `Bearer ${runtime.apiKey}` },
       body: form,
-      signal: AbortSignal.timeout(55000),
+      signal: AbortSignal.timeout(90000),
       cache: "no-store",
     });
   } else {
@@ -614,7 +614,7 @@ async function generateOpenAiImage(
         method: "POST",
         headers: openAiBaseHeaders(runtime),
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(55000),
+        signal: AbortSignal.timeout(90000),
         cache: "no-store",
       },
     );
@@ -663,7 +663,7 @@ async function generateGeminiImage(
         instances: [{ prompt: input.prompt }],
         parameters: { sampleCount: 1, aspectRatio },
       }),
-      signal: AbortSignal.timeout(55000),
+      signal: AbortSignal.timeout(90000),
       cache: "no-store",
     });
     if (!response.ok) {
@@ -709,7 +709,7 @@ async function generateGeminiImage(
         imageConfig: { aspectRatio: input.aspectRatio },
       },
     }),
-    signal: AbortSignal.timeout(55000),
+    signal: AbortSignal.timeout(90000),
     cache: "no-store",
   });
 
@@ -774,7 +774,7 @@ async function generateOpenRouterImage(
         image_config: { aspect_ratio: input.aspectRatio },
         messages: [{ role: "user", content }],
       }),
-      signal: AbortSignal.timeout(55000),
+      signal: AbortSignal.timeout(90000),
       cache: "no-store",
     },
   );

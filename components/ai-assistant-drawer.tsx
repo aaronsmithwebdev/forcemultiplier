@@ -176,8 +176,9 @@ export function AiAssistantDrawer({
     setStreamingImages([]);
     setStreamingStatus("Thinking…");
 
+    const optimisticId = `local-${Date.now()}`;
     const optimisticUser: ClientAiMessage = {
-      id: `local-${Date.now()}`,
+      id: optimisticId,
       role: "user",
       text: trimmed,
       generatedImages: [],
@@ -191,6 +192,7 @@ export function AiAssistantDrawer({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let receivedTerminalEvent = false;
 
     try {
       const response = await fetch("/api/ai/chat", {
@@ -217,6 +219,9 @@ export function AiAssistantDrawer({
           // Ignore non-JSON errors.
         }
         if (response.status === 401) window.location.assign("/login");
+        setMessages((prev) => prev.filter((item) => item.id !== optimisticId));
+        setPrompt(trimmed);
+        if (attachedRef) setReferenceBanner(attachedRef);
         throw new Error(messageText);
       }
 
@@ -238,11 +243,13 @@ export function AiAssistantDrawer({
         } else if (event.type === "design") {
           onApplyContent(event.content, event.summary);
         } else if (event.type === "done") {
+          receivedTerminalEvent = true;
           setMessages((prev) => [...prev, event.message]);
           setStreamingText("");
           setStreamingImages([]);
           setStreamingStatus("");
         } else if (event.type === "error") {
+          receivedTerminalEvent = true;
           setError(event.error);
         }
       };
@@ -265,6 +272,11 @@ export function AiAssistantDrawer({
             }
           }
         }
+      }
+      if (!receivedTerminalEvent) {
+        setError(
+          "The AI response ended before finishing. Try again or try a shorter request.",
+        );
       }
     } catch (cause) {
       if ((cause as Error).name !== "AbortError") {
@@ -475,8 +487,6 @@ export function AiAssistantDrawer({
       )}
 
       <div className="ai-drawer-body">
-        <Notice message={error} />
-
         {loadingHistory ? (
           <div className="ai-drawer-center">
             <Loader2 className="spin" size={20} />
@@ -716,6 +726,12 @@ export function AiAssistantDrawer({
           </>
         )}
       </div>
+
+      {error && (
+        <div className="ai-drawer-error">
+          <Notice message={error} />
+        </div>
+      )}
 
       {status?.configured && (
         <footer className="ai-drawer-footer">
