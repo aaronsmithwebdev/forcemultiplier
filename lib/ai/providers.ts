@@ -14,9 +14,14 @@ export type AiToolCall = {
   arguments: Record<string, unknown>;
 };
 
+export type AiInlineImage = {
+  bytes: Buffer;
+  contentType: string;
+};
+
 export type AiTurnMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: AiInlineImage[] }
   | { role: "assistant"; content: string; toolCalls?: AiToolCall[] }
   | { role: "tool"; toolCallId: string; name: string; content: string };
 
@@ -32,7 +37,8 @@ export type BannerAspectRatio = "16:9" | "21:9" | "4:3" | "1:1";
 export type AiImageRequest = {
   prompt: string;
   aspectRatio: BannerAspectRatio;
-  referenceImage?: { bytes: Buffer; contentType: string };
+  referenceImage?: AiInlineImage;
+  referenceImages?: AiInlineImage[];
 };
 
 export type AiImageResult = {
@@ -148,6 +154,20 @@ function toOpenAiMessages(messages: AiTurnMessage[]) {
             arguments: JSON.stringify(call.arguments),
           },
         })),
+      };
+    }
+    if (msg.role === "user" && msg.images?.length) {
+      return {
+        role: "user",
+        content: [
+          { type: "text", text: msg.content },
+          ...msg.images.map((img) => ({
+            type: "image_url",
+            image_url: {
+              url: `data:${img.contentType};base64,${img.bytes.toString("base64")}`,
+            },
+          })),
+        ],
       };
     }
     return { role: msg.role, content: msg.content };
@@ -345,7 +365,16 @@ function toGeminiPayload(
       continue;
     }
     if (msg.role === "user") {
-      contents.push({ role: "user", parts: [{ text: msg.content }] });
+      const parts: Record<string, unknown>[] = [{ text: msg.content }];
+      for (const img of msg.images ?? []) {
+        parts.push({
+          inlineData: {
+            mimeType: img.contentType,
+            data: img.bytes.toString("base64"),
+          },
+        });
+      }
+      contents.push({ role: "user", parts });
       continue;
     }
     if (msg.role === "assistant") {
@@ -571,28 +600,38 @@ function openAiImageSize(model: string, aspectRatio: BannerAspectRatio) {
   return aspectRatio === "1:1" ? "1024x1024" : "1536x1024";
 }
 
+function collectReferenceImages(input: AiImageRequest): AiInlineImage[] {
+  const list = [...(input.referenceImages ?? [])];
+  if (input.referenceImage) list.unshift(input.referenceImage);
+  return list.slice(0, 4);
+}
+
 async function generateOpenAiImage(
   runtime: ResolvedAiRuntime,
   input: AiImageRequest,
   fetchImpl: typeof fetch,
 ): Promise<AiImageResult> {
   const size = openAiImageSize(runtime.model, input.aspectRatio);
+  const references = collectReferenceImages(input);
   const useEdit =
-    Boolean(input.referenceImage) && runtime.model.startsWith("gpt-image");
+    references.length > 0 && runtime.model.startsWith("gpt-image");
 
   let response: Response;
-  if (useEdit && input.referenceImage) {
+  if (useEdit) {
     const form = new FormData();
     form.append("model", runtime.model);
     form.append("prompt", input.prompt);
     form.append("size", size);
-    form.append(
-      "image",
-      new Blob([new Uint8Array(input.referenceImage.bytes)], {
-        type: input.referenceImage.contentType,
-      }),
-      "reference.png",
-    );
+    const fieldName = references.length > 1 ? "image[]" : "image";
+    references.forEach((ref, idx) => {
+      form.append(
+        fieldName,
+        new Blob([new Uint8Array(ref.bytes)], {
+          type: ref.contentType,
+        }),
+        `reference-${idx + 1}.png`,
+      );
+    });
     response = await fetchImpl(openAiEndpoint("openai", "/images/edits"), {
       method: "POST",
       headers: { Authorization: `Bearer ${runtime.apiKey}` },
@@ -686,12 +725,13 @@ async function generateGeminiImage(
     };
   }
 
+  const references = collectReferenceImages(input);
   const parts: Record<string, unknown>[] = [{ text: input.prompt }];
-  if (input.referenceImage) {
+  for (const ref of references) {
     parts.push({
       inlineData: {
-        mimeType: input.referenceImage.contentType,
-        data: input.referenceImage.bytes.toString("base64"),
+        mimeType: ref.contentType,
+        data: ref.bytes.toString("base64"),
       },
     });
   }
@@ -751,15 +791,16 @@ async function generateOpenRouterImage(
   input: AiImageRequest,
   fetchImpl: typeof fetch,
 ): Promise<AiImageResult> {
-  const content: unknown = input.referenceImage
+  const references = collectReferenceImages(input);
+  const content: unknown = references.length
     ? [
         { type: "text", text: input.prompt },
-        {
+        ...references.map((ref) => ({
           type: "image_url",
           image_url: {
-            url: `data:${input.referenceImage.contentType};base64,${input.referenceImage.bytes.toString("base64")}`,
+            url: `data:${ref.contentType};base64,${ref.bytes.toString("base64")}`,
           },
-        },
+        })),
       ]
     : input.prompt;
 

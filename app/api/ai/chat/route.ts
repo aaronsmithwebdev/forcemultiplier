@@ -26,6 +26,15 @@ const chatBodySchema = z
       .url({ protocol: /^https$/ })
       .max(2048)
       .optional(),
+    attachedImages: z
+      .array(
+        z.object({
+          url: z.url({ protocol: /^https$/ }).max(2048),
+          filename: z.string().trim().max(120).optional(),
+        }),
+      )
+      .max(6)
+      .optional(),
     paletteId: z.string().trim().max(64).optional(),
   })
   .refine((data) => Boolean(data.campaignId) !== Boolean(data.templateId), {
@@ -74,6 +83,7 @@ export async function POST(request: NextRequest) {
               message: data.message,
               currentContent: data.currentContent as unknown as TemplateContent,
               referenceImageUrl: data.referenceImageUrl,
+              attachedImages: data.attachedImages,
               paletteId: data.paletteId,
             },
             emit,

@@ -21,12 +21,14 @@ import {
 } from "./email-schema";
 import {
   fetchWorkspaceReferenceImage,
+  isWorkspaceAssetUrl,
   listWorkspaceMediaAssets,
   uploadAiGeneratedImage,
 } from "./media";
 import {
   callAiChat,
   generateAiImage,
+  type AiInlineImage,
   type AiToolDefinition,
   type AiTurnMessage,
   type BannerAspectRatio,
@@ -34,6 +36,11 @@ import {
 
 export type AiScope =
   { kind: "campaign"; id: string } | { kind: "template"; id: string };
+
+export type AttachedImageItem = {
+  url: string;
+  filename?: string;
+};
 
 export type GeneratedBannerItem = {
   url: string;
@@ -54,6 +61,7 @@ export type ClientAiMessage = {
   text: string;
   provider?: string | null;
   model?: string | null;
+  attachments?: AttachedImageItem[];
   generatedImages: GeneratedBannerItem[];
   suggestedMetadata: SuggestedMetadata | null;
   designApplied: boolean;
@@ -89,15 +97,21 @@ function serializeMessage(row: {
   beforeContent: Prisma.JsonValue | null;
   createdAt: Date;
 }): ClientAiMessage {
+  const role = row.role === "user" ? "user" : "assistant";
   return {
     id: row.id,
-    role: row.role === "user" ? "user" : "assistant",
+    role,
     text: row.text,
     provider: row.provider,
     model: row.model,
-    generatedImages: Array.isArray(row.generatedImages)
-      ? (row.generatedImages as unknown as GeneratedBannerItem[])
-      : [],
+    attachments:
+      role === "user" && Array.isArray(row.generatedImages)
+        ? (row.generatedImages as unknown as AttachedImageItem[])
+        : [],
+    generatedImages:
+      role === "assistant" && Array.isArray(row.generatedImages)
+        ? (row.generatedImages as unknown as GeneratedBannerItem[])
+        : [],
     suggestedMetadata:
       row.suggestedMetadata && typeof row.suggestedMetadata === "object"
         ? (row.suggestedMetadata as unknown as SuggestedMetadata)
@@ -270,11 +284,15 @@ ${brandLines}
 CRITICAL RULES FOR BUILDING EMAILS:
 1. Always use the \`update_email_design\` tool to apply changes to the email canvas—never paste raw JSON or HTML into chat replies.
 2. NEVER invent or guess external image URLs (no unsplash, no example.com, no placeholder URLs). For any image block, you MUST only use:
+   - Any image URL the user attached in the chat, OR
    - The official workspace logo URL above, OR
    - An image URL already present in the current email JSON, OR
    - An asset returned by \`list_media_assets\`, OR
    - A brand-new banner you generate with \`generate_banner_image\`.
-3. When the user asks for a new email design, campaign, or hero banner, proactively call \`generate_banner_image\` first so the email has a custom, high-impact visual banner, then place its returned URL into an \`image\` block in \`update_email_design\`.
+3. When the user attaches images in chat:
+   - If they ask to place an attached image directly in the email, insert its exact URL into an \`image\` block in \`update_email_design\` with descriptive \`alt\` text based on what you see in the image.
+   - If they ask to use attached image(s) as inspiration/reference when creating a banner, pass their URL(s) in \`referenceImageUrls\` to \`generate_banner_image\`.
+   - When no suitable hero image is attached and the user asks for a new email design or hero banner, proactively call \`generate_banner_image\` first and place its returned URL into an \`image\` block.
 4. Use \`mode: "replace"\` when building from a blank email or doing a full redesign. Use \`mode: "patch"\` with \`operations\` when modifying, adding, or removing specific sections of an existing design so untouched sections stay intact.
 5. Design with clean hierarchy, generous padding, high contrast, scannable paragraphs, clear CTA buttons, and mobile-friendly column layouts (\`columns\`: "1" | "2" | "3" | "2-1" | "1-2").
    - For call-out boxes (e.g., light tinted box with a colored left accent stripe), set \`styles.backgroundColor\` to the tint color, add \`border: { top: {width:0,style:"solid",color:"#000000"}, right: {width:0,style:"solid",color:"#000000"}, bottom: {width:0,style:"solid",color:"#000000"}, left: {width:4,style:"solid",color:"#PRIMARY"} }\`, and optionally \`wrapper: { backgroundColor: "#ffffff", padding: {top:12,right:16,bottom:12,left:16} }\` so the callout box sits neatly inset on the white background.
@@ -394,10 +412,16 @@ function buildTools(scopeKind: "campaign" | "template"): AiToolDefinition[] {
             type: "string",
             description: "Short filename label, e.g. spring-appeal-hero.",
           },
+          referenceImageUrls: {
+            type: "array",
+            description:
+              "Optional list of up to 4 workspace image URLs (e.g. user-uploaded photos, logos, or a previously generated banner) to guide or incorporate into the generated banner.",
+            items: { type: "string" },
+          },
           referenceImageUrl: {
             type: "string",
             description:
-              "Optional workspace image URL (e.g. a previously generated banner to iterate on, or the workspace logo).",
+              "Optional single workspace image URL (shorthand for referenceImageUrls).",
           },
         },
         required: ["prompt", "alt", "aspectRatio"],
@@ -505,6 +529,7 @@ export async function runAiChatTurn(
     message: string;
     currentContent: TemplateContent;
     referenceImageUrl?: string;
+    attachedImages?: AttachedImageItem[];
     paletteId?: string;
   },
   emit: (event: AiStreamEvent) => void,
@@ -514,6 +539,25 @@ export async function runAiChatTurn(
   const selectedPalette = input.paletteId
     ? (runtime.brand.palettes.find((p) => p.id === input.paletteId) ?? null)
     : null;
+
+  const mergedAttachments: AttachedImageItem[] = [];
+  const seenAttachmentUrls = new Set<string>();
+  for (const item of [
+    ...(input.attachedImages ?? []),
+    ...(input.referenceImageUrl ? [{ url: input.referenceImageUrl }] : []),
+  ]) {
+    const cleanUrl = item.url.trim();
+    if (!cleanUrl || seenAttachmentUrls.has(cleanUrl)) continue;
+    if (!isWorkspaceAssetUrl(cleanUrl)) continue;
+    seenAttachmentUrls.add(cleanUrl);
+    mergedAttachments.push({
+      url: cleanUrl,
+      ...(item.filename?.trim()
+        ? { filename: item.filename.trim().slice(0, 120) }
+        : {}),
+    });
+    if (mergedAttachments.length >= 6) break;
+  }
 
   let targetName = "";
   let footerContent: TemplateContent | null = null;
@@ -551,6 +595,9 @@ export async function runAiChatTurn(
       role: "user",
       text: input.message,
       createdBy: input.userId,
+      generatedImages: mergedAttachments.length
+        ? (mergedAttachments as unknown as Prisma.InputJsonValue)
+        : Prisma.JsonNull,
     },
   });
 
@@ -569,11 +616,22 @@ export async function runAiChatTurn(
       }
     }
   }
-  if (input.referenceImageUrl) allowedImageUrls.add(input.referenceImageUrl);
+  for (const att of mergedAttachments) allowedImageUrls.add(att.url);
 
   const historyMessages: AiTurnMessage[] = recentRows.map((row) => {
     let content = row.text;
-    if (row.role === "assistant") {
+    if (row.role === "user") {
+      if (Array.isArray(row.generatedImages) && row.generatedImages.length) {
+        const items = (row.generatedImages as AttachedImageItem[])
+          .filter((img) => typeof img?.url === "string")
+          .map(
+            (img, idx) => `${idx + 1}. ${img.filename || "image"} (${img.url})`,
+          );
+        if (items.length) {
+          content = `${content}\n[Previously attached images: ${items.join("; ")}]`;
+        }
+      }
+    } else if (row.role === "assistant") {
       const notes: string[] = [];
       if (row.designSummary)
         notes.push(`[Applied design: ${row.designSummary}]`);
@@ -591,8 +649,25 @@ export async function runAiChatTurn(
     };
   });
 
-  const userPrompt = input.referenceImageUrl
-    ? `${input.message}\n\n[User attached reference banner URL to iterate on: ${input.referenceImageUrl}]`
+  const fetchedUserImages = mergedAttachments.length
+    ? await Promise.all(
+        mergedAttachments.map(async (att) => ({
+          att,
+          inline: await fetchWorkspaceReferenceImage(att.url),
+        })),
+      )
+    : [];
+  const inlineUserImages: AiInlineImage[] = fetchedUserImages
+    .map((entry) => entry.inline)
+    .filter((img): img is AiInlineImage => Boolean(img));
+
+  const userPrompt = mergedAttachments.length
+    ? `${input.message}\n\n[User attached ${mergedAttachments.length} workspace image${mergedAttachments.length > 1 ? "s" : ""} (shown in order above) — you can place any URL directly in an email image block OR pass URL(s) in referenceImageUrls to generate_banner_image:]\n${mergedAttachments
+        .map(
+          (att, idx) =>
+            `${idx + 1}. ${att.filename || `Image ${idx + 1}`} — ${att.url}`,
+        )
+        .join("\n")}`
     : input.message;
 
   const messages: AiTurnMessage[] = [
@@ -609,7 +684,11 @@ export async function runAiChatTurn(
       }),
     },
     ...historyMessages,
-    { role: "user", content: userPrompt },
+    {
+      role: "user",
+      content: userPrompt,
+      ...(inlineUserImages.length ? { images: inlineUserImages } : {}),
+    },
   ];
 
   const tools = buildTools(input.scope.kind);
@@ -706,13 +785,25 @@ export async function runAiChatTurn(
             typeof call.arguments.slug === "string"
               ? call.arguments.slug
               : "banner";
-          const refUrl =
-            typeof call.arguments.referenceImageUrl === "string"
-              ? call.arguments.referenceImageUrl
-              : undefined;
-          const referenceImage = refUrl
-            ? ((await fetchWorkspaceReferenceImage(refUrl)) ?? undefined)
-            : undefined;
+          const rawRefUrls: string[] = [];
+          if (Array.isArray(call.arguments.referenceImageUrls)) {
+            for (const item of call.arguments.referenceImageUrls) {
+              if (typeof item === "string" && item.trim())
+                rawRefUrls.push(item.trim());
+            }
+          }
+          if (
+            typeof call.arguments.referenceImageUrl === "string" &&
+            call.arguments.referenceImageUrl.trim()
+          ) {
+            rawRefUrls.push(call.arguments.referenceImageUrl.trim());
+          }
+          const uniqueRefUrls = [...new Set(rawRefUrls)].slice(0, 4);
+          const referenceImages = (
+            await Promise.all(
+              uniqueRefUrls.map((u) => fetchWorkspaceReferenceImage(u)),
+            )
+          ).filter((img): img is AiInlineImage => Boolean(img));
 
           const paletteColorHint = selectedPalette
             ? [
@@ -737,7 +828,7 @@ export async function runAiChatTurn(
           const generated = await generateAiImage(runtime.image, {
             prompt: bannerPrompt,
             aspectRatio,
-            referenceImage,
+            referenceImages,
           });
           emit({ type: "status", message: "Saving banner to media library…" });
           const uploaded = await uploadAiGeneratedImage(generated.bytes, slug);
@@ -963,15 +1054,24 @@ export async function generateStandaloneBanner(input: {
   alt?: string;
   aspectRatio: BannerAspectRatio;
   referenceImageUrl?: string;
+  referenceImageUrls?: string[];
   paletteId?: string;
 }) {
   const runtime = await resolveAiRuntime();
   await enforceAiUsageLimit("image", runtime.limits.dailyImages);
 
-  const referenceImage = input.referenceImageUrl
-    ? ((await fetchWorkspaceReferenceImage(input.referenceImageUrl)) ??
-      undefined)
-    : undefined;
+  const uniqueRefUrls = [
+    ...new Set([
+      ...(input.referenceImageUrls ?? []),
+      ...(input.referenceImageUrl ? [input.referenceImageUrl] : []),
+    ]),
+  ]
+    .filter((u) => isWorkspaceAssetUrl(u))
+    .slice(0, 4);
+
+  const referenceImages = (
+    await Promise.all(uniqueRefUrls.map((u) => fetchWorkspaceReferenceImage(u)))
+  ).filter((img): img is AiInlineImage => Boolean(img));
 
   const activePalette =
     (input.paletteId
@@ -998,7 +1098,7 @@ export async function generateStandaloneBanner(input: {
   const generated = await generateAiImage(runtime.image, {
     prompt: fullPrompt,
     aspectRatio: input.aspectRatio,
-    referenceImage,
+    referenceImages,
   });
   const uploaded = await uploadAiGeneratedImage(generated.bytes, "banner");
   const banner: GeneratedBannerItem = {
@@ -1014,10 +1114,15 @@ export async function generateStandaloneBanner(input: {
     data: {
       conversationId: conversation.id,
       role: "user",
-      text: input.referenceImageUrl
+      text: uniqueRefUrls.length
         ? `Refine banner: ${input.prompt.trim()}`
         : `Generate banner: ${input.prompt.trim()}`,
       createdBy: input.userId,
+      generatedImages: uniqueRefUrls.length
+        ? (uniqueRefUrls.map((url) => ({
+            url,
+          })) as unknown as Prisma.InputJsonValue)
+        : Prisma.JsonNull,
     },
   });
   const saved = await db.aiMessage.create({

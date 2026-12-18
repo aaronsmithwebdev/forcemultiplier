@@ -4758,6 +4758,10 @@ a.results-link-url:hover {
   overflow: hidden;
   box-shadow: var(--shadow);
 }
+.ai-drawer-drag {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(37, 98, 72, 0.2);
+}
 .campaign-editor-page .ai-drawer {
   height: calc(100vh - 260px);
 }
@@ -4899,6 +4903,16 @@ a.results-link-url:hover {
   font-size: 12px;
   padding: 7px 9px;
 }
+.ai-banner-ref-bar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ai-banner-ref-bar small {
+  color: var(--muted);
+  font-size: 11px;
+}
 .ai-starter {
   display: flex;
   flex-direction: column;
@@ -4968,6 +4982,30 @@ a.results-link-url:hover {
 .ai-msg-text {
   white-space: pre-wrap;
   word-break: break-word;
+}
+.ai-msg-attachments {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+}
+.ai-msg-attachment {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.ai-msg-attachment img {
+  display: block;
+  height: 58px;
+  object-fit: cover;
+  width: 100%;
+}
+.ai-msg-attachment span {
+  display: block;
+  font-size: 10px;
+  overflow: hidden;
+  padding: 2px 5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ai-stream-status {
   align-items: center;
@@ -5061,6 +5099,13 @@ a.results-link-url:hover {
   padding: 10px 12px;
   background: #fafbf9;
 }
+.ai-attachment-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+}
 .ai-ref-chip {
   align-items: center;
   background: var(--mint);
@@ -5068,27 +5113,40 @@ a.results-link-url:hover {
   border-radius: 7px;
   color: var(--green-dark);
   display: flex;
-  font-size: 12px;
-  gap: 8px;
-  padding: 4px 8px;
+  font-size: 11px;
+  gap: 6px;
+  max-width: 170px;
+  padding: 3px 6px;
+}
+.ai-ref-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ai-ref-chip img {
   border-radius: 4px;
+  flex-shrink: 0;
   height: 24px;
   object-fit: cover;
-  width: 36px;
+  width: 32px;
 }
 .ai-ref-chip button {
   background: transparent;
   border: none;
   color: inherit;
+  flex-shrink: 0;
   margin-left: auto;
   padding: 2px;
 }
 .ai-composer {
   align-items: flex-end;
   display: flex;
-  gap: 8px;
+  gap: 6px;
+}
+.ai-attach-btn {
+  flex-shrink: 0;
+  height: 38px;
+  padding: 0 10px;
 }
 .ai-composer textarea {
   flex: 1;

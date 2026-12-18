@@ -1,12 +1,20 @@
 "use client";
 import Link from "next/link";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Check,
   Copy as CopyIcon,
   ImagePlus,
   Loader2,
   Palette,
+  Paperclip,
   RotateCcw,
   Send,
   Sparkles,
@@ -19,12 +27,14 @@ import type { SectionBlock, TemplateContent } from "@templatical/types";
 import type { BrandPalette } from "@/lib/ai/config";
 import type {
   AiStreamEvent,
+  AttachedImageItem,
   ClientAiMessage,
   GeneratedBannerItem,
   SuggestedMetadata,
 } from "@/lib/ai/chat";
 import type { BannerAspectRatio } from "@/lib/ai/providers";
 import { api, Button, Notice } from "./common";
+import { templateMediaProvider } from "./template-media";
 
 type AiPublicStatus = {
   configured: boolean;
@@ -34,6 +44,8 @@ type AiPublicStatus = {
   imageModel: string | null;
   brandPalettes: BrandPalette[];
 };
+
+const MAX_ATTACHED_IMAGES = 6;
 
 const STARTER_PROMPTS = [
   "Design a warm supporter newsletter with a custom hero banner, 2 highlights, and a clear CTA button",
@@ -94,8 +106,9 @@ export function AiAssistantDrawer({
   const [messages, setMessages] = useState<ClientAiMessage[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [prompt, setPrompt] = useState("");
-  const [referenceBanner, setReferenceBanner] =
-    useState<GeneratedBannerItem | null>(null);
+  const [attachedImages, setAttachedImages] = useState<AttachedImageItem[]>([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState("");
   const [streamingStatus, setStreamingStatus] = useState("");
@@ -116,6 +129,7 @@ export function AiAssistantDrawer({
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const loadedScopeRef = useRef("");
 
   const queryParam =
@@ -158,18 +172,122 @@ export function AiAssistantDrawer({
     };
   }, []);
 
+  async function uploadImageFiles(files: FileList | File[]) {
+    const fileArray = Array.from(files).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (!fileArray.length) {
+      setError("Choose a PNG, JPEG, GIF, or WebP image.");
+      return;
+    }
+    const remaining = MAX_ATTACHED_IMAGES - attachedImages.length;
+    if (remaining <= 0) {
+      setError(
+        `You can attach up to ${MAX_ATTACHED_IMAGES} images per message.`,
+      );
+      return;
+    }
+    const toUpload = fileArray.slice(0, remaining);
+    setUploadingImages(true);
+    setError("");
+    try {
+      const provider = templateMediaProvider();
+      if (typeof provider.create !== "function") {
+        throw new Error("Image upload is not configured.");
+      }
+      const uploaded: AttachedImageItem[] = [];
+      for (const file of toUpload) {
+        const asset = await provider.create({ file });
+        uploaded.push({
+          url: asset.url,
+          filename: file.name || asset.filename,
+        });
+      }
+      setAttachedImages((prev) => {
+        const existingUrls = new Set(prev.map((item) => item.url));
+        const additions = uploaded.filter(
+          (item) => !existingUrls.has(item.url),
+        );
+        return [...prev, ...additions].slice(0, MAX_ATTACHED_IMAGES);
+      });
+      if (fileArray.length > remaining) {
+        setError(
+          `Attached the first ${remaining} image${remaining === 1 ? "" : "s"} (max ${MAX_ATTACHED_IMAGES} per message).`,
+        );
+      }
+    } catch (cause) {
+      setError((cause as Error).message || "Image upload failed.");
+    } finally {
+      setUploadingImages(false);
+    }
+  }
+
+  function addExistingImageAttachment(item: AttachedImageItem) {
+    setAttachedImages((prev) => {
+      if (prev.some((existing) => existing.url === item.url)) return prev;
+      if (prev.length >= MAX_ATTACHED_IMAGES) {
+        setError(
+          `You can attach up to ${MAX_ATTACHED_IMAGES} images per message.`,
+        );
+        return prev;
+      }
+      return [...prev, item];
+    });
+  }
+
+  function removeAttachedImage(url: string) {
+    setAttachedImages((prev) => prev.filter((item) => item.url !== url));
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const imageFiles = items
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      void uploadImageFiles(imageFiles);
+    }
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    if (
+      event.dataTransfer?.types &&
+      Array.from(event.dataTransfer.types).includes("Files")
+    ) {
+      event.preventDefault();
+      if (!dragActive) setDragActive(true);
+    }
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setDragActive(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>) {
+    setDragActive(false);
+    if (event.dataTransfer?.files?.length) {
+      event.preventDefault();
+      void uploadImageFiles(event.dataTransfer.files);
+    }
+  }
+
   async function sendMessage(textOverride?: string) {
     const trimmed = (textOverride ?? prompt).trim();
-    if (!trimmed || streaming || generatingBanner) return;
+    if (!trimmed || streaming || generatingBanner || uploadingImages) return;
     const currentContent = getCurrentContent();
     if (!currentContent) {
       setError("The email editor is still loading. Try again in a moment.");
       return;
     }
 
-    const attachedRef = referenceBanner;
+    const attachmentsToSend = [...attachedImages];
     setPrompt("");
-    setReferenceBanner(null);
+    setAttachedImages([]);
     setError("");
     setStreaming(true);
     setStreamingText("");
@@ -181,6 +299,7 @@ export function AiAssistantDrawer({
       id: optimisticId,
       role: "user",
       text: trimmed,
+      attachments: attachmentsToSend,
       generatedImages: [],
       suggestedMetadata: null,
       designApplied: false,
@@ -205,7 +324,9 @@ export function AiAssistantDrawer({
             : { templateId: scope.id }),
           message: trimmed,
           currentContent,
-          ...(attachedRef ? { referenceImageUrl: attachedRef.url } : {}),
+          ...(attachmentsToSend.length
+            ? { attachedImages: attachmentsToSend }
+            : {}),
           ...(selectedPaletteId ? { paletteId: selectedPaletteId } : {}),
         }),
       });
@@ -221,7 +342,7 @@ export function AiAssistantDrawer({
         if (response.status === 401) window.location.assign("/login");
         setMessages((prev) => prev.filter((item) => item.id !== optimisticId));
         setPrompt(trimmed);
-        if (attachedRef) setReferenceBanner(attachedRef);
+        if (attachmentsToSend.length) setAttachedImages(attachmentsToSend);
         throw new Error(messageText);
       }
 
@@ -291,9 +412,10 @@ export function AiAssistantDrawer({
 
   async function handleGenerateBanner() {
     const trimmed = bannerPrompt.trim();
-    if (!trimmed || generatingBanner || streaming) return;
+    if (!trimmed || generatingBanner || streaming || uploadingImages) return;
     setGeneratingBanner(true);
     setError("");
+    const refAttachments = attachedImages.slice(0, 4);
     try {
       const res: { banner: GeneratedBannerItem; message: ClientAiMessage } =
         await api("ai/banners", "POST", {
@@ -302,8 +424,8 @@ export function AiAssistantDrawer({
             : { templateId: scope.id }),
           prompt: trimmed,
           aspectRatio: bannerRatio,
-          ...(referenceBanner
-            ? { referenceImageUrl: referenceBanner.url }
+          ...(refAttachments.length
+            ? { referenceImageUrls: refAttachments.map((item) => item.url) }
             : {}),
           ...(selectedPaletteId ? { paletteId: selectedPaletteId } : {}),
         });
@@ -312,9 +434,10 @@ export function AiAssistantDrawer({
         {
           id: `local-banner-${Date.now()}`,
           role: "user",
-          text: referenceBanner
+          text: refAttachments.length
             ? `Refine banner: ${trimmed}`
             : `Generate banner: ${trimmed}`,
+          attachments: refAttachments,
           generatedImages: [],
           suggestedMetadata: null,
           designApplied: false,
@@ -325,7 +448,7 @@ export function AiAssistantDrawer({
         res.message,
       ]);
       setBannerPrompt("");
-      setReferenceBanner(null);
+      setAttachedImages([]);
       setShowBannerStudio(false);
     } catch (cause) {
       setError((cause as Error).message);
@@ -367,7 +490,7 @@ export function AiAssistantDrawer({
     try {
       await api(`ai/conversations?${queryParam}`, "DELETE");
       setMessages([]);
-      setReferenceBanner(null);
+      setAttachedImages([]);
     } catch (cause) {
       setError((cause as Error).message);
     }
@@ -401,7 +524,26 @@ export function AiAssistantDrawer({
     palettes.find((item) => item.id === selectedPaletteId) ?? null;
 
   return (
-    <aside className="ai-drawer" aria-label="AI Email Assistant">
+    <aside
+      className={`ai-drawer ${dragActive ? "ai-drawer-drag" : ""}`}
+      aria-label="AI Email Assistant"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = event.target.files;
+          if (files?.length) void uploadImageFiles(files);
+          event.target.value = "";
+        }}
+      />
+
       <header className="ai-drawer-header">
         <div className="ai-drawer-title">
           <span className="ai-drawer-icon">
@@ -518,19 +660,26 @@ export function AiAssistantDrawer({
                     {status?.imageModel}
                   </small>
                 </div>
-                {referenceBanner && (
-                  <div className="ai-ref-chip">
-                    <img src={referenceBanner.url} alt="" />
-                    <span>Iterating on previous banner</span>
-                    <button
-                      type="button"
-                      aria-label="Remove reference banner"
-                      onClick={() => setReferenceBanner(null)}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                )}
+                <div className="ai-banner-ref-bar">
+                  <button
+                    type="button"
+                    className="ai-mini-btn"
+                    disabled={
+                      uploadingImages ||
+                      attachedImages.length >= MAX_ATTACHED_IMAGES
+                    }
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Paperclip size={12} />{" "}
+                    {uploadingImages ? "Uploading…" : "Add reference image(s)"}
+                  </button>
+                  {attachedImages.length > 0 && (
+                    <small>
+                      Using {Math.min(attachedImages.length, 4)} reference image
+                      {Math.min(attachedImages.length, 4) === 1 ? "" : "s"}
+                    </small>
+                  )}
+                </div>
                 <textarea
                   rows={3}
                   placeholder="Describe the banner image you want (subject, colors, mood, composition)…"
@@ -554,7 +703,9 @@ export function AiAssistantDrawer({
                   </select>
                   <Button
                     busy={generatingBanner}
-                    disabled={!bannerPrompt.trim() || streaming}
+                    disabled={
+                      !bannerPrompt.trim() || streaming || uploadingImages
+                    }
                     onClick={() => void handleGenerateBanner()}
                   >
                     Generate
@@ -566,8 +717,9 @@ export function AiAssistantDrawer({
             {messages.length === 0 && !streaming && (
               <div className="ai-starter">
                 <p>
-                  Describe the email or banner you want to create, or ask me to
-                  refine what&apos;s already on the canvas.
+                  Describe the email or banner you want to create, attach photos
+                  to include in the email or inspire a banner, or refine
+                  what&apos;s already on the canvas.
                 </p>
                 <div className="ai-starter-chips">
                   {STARTER_PROMPTS.map((chip) => (
@@ -588,6 +740,22 @@ export function AiAssistantDrawer({
               {messages.map((msg) => (
                 <div key={msg.id} className={`ai-msg ai-msg-${msg.role}`}>
                   <div className="ai-msg-bubble">
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="ai-msg-attachments">
+                        {msg.attachments.map((att, idx) => (
+                          <div
+                            key={`${att.url}-${idx}`}
+                            className="ai-msg-attachment"
+                          >
+                            <img
+                              src={att.url}
+                              alt={att.filename || `Attached image ${idx + 1}`}
+                            />
+                            {att.filename && <span>{att.filename}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="ai-msg-text">{msg.text}</div>
 
                     {msg.designApplied && (
@@ -666,7 +834,12 @@ export function AiAssistantDrawer({
                               <button
                                 type="button"
                                 className="ai-mini-btn"
-                                onClick={() => setReferenceBanner(img)}
+                                onClick={() =>
+                                  addExistingImageAttachment({
+                                    url: img.url,
+                                    filename: img.filename,
+                                  })
+                                }
                               >
                                 Tweak
                               </button>
@@ -735,26 +908,55 @@ export function AiAssistantDrawer({
 
       {status?.configured && (
         <footer className="ai-drawer-footer">
-          {referenceBanner && (
-            <div className="ai-ref-chip">
-              <img src={referenceBanner.url} alt="" />
-              <span>Tweaking banner image</span>
-              <button
-                type="button"
-                aria-label="Clear reference banner"
-                onClick={() => setReferenceBanner(null)}
-              >
-                <X size={13} />
-              </button>
+          {attachedImages.length > 0 && (
+            <div className="ai-attachment-strip">
+              {attachedImages.map((item, idx) => (
+                <div key={item.url} className="ai-ref-chip">
+                  <img
+                    src={item.url}
+                    alt={item.filename || `Image ${idx + 1}`}
+                  />
+                  <span title={item.filename || `Image ${idx + 1}`}>
+                    {item.filename || `Image ${idx + 1}`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.filename || `image ${idx + 1}`}`}
+                    onClick={() => removeAttachedImage(item.url)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
           <div className="ai-composer">
+            <button
+              type="button"
+              className="button secondary ai-attach-btn"
+              title="Upload images to use in the email or as banner references"
+              aria-label="Upload images"
+              disabled={
+                streaming ||
+                generatingBanner ||
+                uploadingImages ||
+                attachedImages.length >= MAX_ATTACHED_IMAGES
+              }
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploadingImages ? (
+                <Loader2 className="spin" size={15} />
+              ) : (
+                <Paperclip size={15} />
+              )}
+            </button>
             <textarea
               rows={2}
-              placeholder="Ask AI to build an email, edit a section, or create a banner…"
+              placeholder="Ask AI to build an email, place attached photos, or create a banner… (drop or paste images)"
               value={prompt}
               disabled={streaming || generatingBanner}
               onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
               onChange={(event) => setPrompt(event.target.value)}
             />
             {streaming ? (
@@ -773,7 +975,7 @@ export function AiAssistantDrawer({
                 className="button ai-send-btn"
                 title="Send message"
                 aria-label="Send message"
-                disabled={!prompt.trim() || generatingBanner}
+                disabled={!prompt.trim() || generatingBanner || uploadingImages}
                 onClick={() => void sendMessage()}
               >
                 <Send size={15} />
@@ -781,8 +983,8 @@ export function AiAssistantDrawer({
             )}
           </div>
           <small className="ai-privacy-note">
-            Only your email layout and prompts are sent to AI — never subscriber
-            or donor data.
+            Attach up to {MAX_ATTACHED_IMAGES} images (saved to Media Library) ·
+            Never sends subscriber data.
           </small>
         </footer>
       )}

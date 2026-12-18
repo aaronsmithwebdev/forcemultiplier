@@ -544,3 +544,107 @@ test("normalizeAiTemplateContent preserves section callout borders and wrappers 
   const validation = await validateEmailDesign(content);
   assert.equal(validation.ok, true, validation.errors.join("; "));
 });
+
+test("callAiChat and generateAiImage forward multiple attached reference images across providers", async () => {
+  const b64 = PNG_BYTES.toString("base64");
+  const imgA = { bytes: PNG_BYTES, contentType: "image/png" };
+  const imgB = { bytes: PNG_BYTES, contentType: "image/png" };
+
+  let openRouterChatBody: Record<string, unknown> | null = null;
+  await callAiChat(
+    {
+      provider: "openrouter",
+      apiKey: "sk-or-test",
+      model: "google/gemini-2.5-pro",
+    },
+    [
+      {
+        role: "user",
+        content: "Put image 1 in the email",
+        images: [imgA, imgB],
+      },
+    ],
+    [],
+    {
+      fetchImpl: async (_url, init) => {
+        openRouterChatBody = JSON.parse(String(init?.body));
+        return Response.json({
+          choices: [{ message: { content: "Done" } }],
+        });
+      },
+    },
+  );
+  const orUserMsg = (
+    openRouterChatBody as unknown as { messages: { content: unknown[] }[] }
+  ).messages[0]!;
+  assert.equal(Array.isArray(orUserMsg.content), true);
+  assert.equal(orUserMsg.content.length, 3);
+
+  let geminiChatBody: Record<string, unknown> | null = null;
+  await callAiChat(
+    { provider: "gemini", apiKey: "AIza-test", model: "gemini-2.5-pro" },
+    [{ role: "user", content: "Describe these", images: [imgA, imgB] }],
+    [],
+    {
+      fetchImpl: async (_url, init) => {
+        geminiChatBody = JSON.parse(String(init?.body));
+        return Response.json({
+          candidates: [{ content: { parts: [{ text: "Nice photos" }] } }],
+        });
+      },
+    },
+  );
+  const gemParts = (
+    geminiChatBody as unknown as { contents: { parts: unknown[] }[] }
+  ).contents[0]!.parts;
+  assert.equal(gemParts.length, 3);
+
+  let openRouterImageBody: Record<string, unknown> | null = null;
+  await generateAiImage(
+    {
+      provider: "openrouter",
+      apiKey: "sk-or-test",
+      model: "google/gemini-2.5-flash-image",
+    },
+    {
+      prompt: "Create banner using these photos",
+      aspectRatio: "16:9",
+      referenceImages: [imgA, imgB],
+    },
+    async (_url, init) => {
+      openRouterImageBody = JSON.parse(String(init?.body));
+      return Response.json({
+        choices: [
+          {
+            message: {
+              images: [{ image_url: { url: `data:image/png;base64,${b64}` } }],
+            },
+          },
+        ],
+      });
+    },
+  );
+  const orImgContent = (
+    openRouterImageBody as unknown as { messages: { content: unknown[] }[] }
+  ).messages[0]!.content;
+  assert.equal(orImgContent.length, 3);
+
+  let openAiEditUrl = "";
+  let openAiImageFields = 0;
+  await generateAiImage(
+    { provider: "openai", apiKey: "sk-test", model: "gpt-image-1" },
+    {
+      prompt: "Combine into banner",
+      aspectRatio: "16:9",
+      referenceImages: [imgA, imgB],
+    },
+    async (url, init) => {
+      openAiEditUrl = String(url);
+      const form = init?.body as FormData;
+      openAiImageFields = form.getAll("image[]").length;
+      return Response.json({ data: [{ b64_json: b64 }] });
+    },
+  );
+  assert.equal(openAiEditUrl, "https://api.openai.com/v1/images/edits");
+  assert.equal(openAiImageFields, 2);
+});

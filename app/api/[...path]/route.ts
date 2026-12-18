@@ -1461,6 +1461,10 @@ async function handle(
             .url({ protocol: /^https$/ })
             .max(2048)
             .optional(),
+          referenceImageUrls: z
+            .array(z.url({ protocol: /^https$/ }).max(2048))
+            .max(4)
+            .optional(),
           paletteId: z.string().trim().max(64).optional(),
         })
         .refine((v) => Boolean(v.campaignId) !== Boolean(v.templateId), {
@@ -1478,6 +1482,7 @@ async function handle(
           alt: data.alt,
           aspectRatio: data.aspectRatio,
           referenceImageUrl: data.referenceImageUrl,
+          referenceImageUrls: data.referenceImageUrls,
           paletteId: data.paletteId,
         }),
       );
