@@ -79,6 +79,7 @@ export function TemplateEditor({ id }: { id: string }) {
         };
         const instance = await init({
           container: container.current,
+          branding: false,
           mergeTags: {
             syntax: "liquid",
             tags,

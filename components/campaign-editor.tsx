@@ -121,6 +121,7 @@ export function CampaignEditor({ id, email }: { id: string; email: string }) {
           });
         const instance = await init({
           container: container.current,
+          branding: false,
           layout: footerLayout(
             campaign.content,
             campaign.footer?.content ?? null,

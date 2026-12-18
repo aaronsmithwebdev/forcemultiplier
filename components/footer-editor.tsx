@@ -54,6 +54,7 @@ export function FooterEditor({ id }: { id: string }) {
         if (cancelled || !container.current) return;
         const instance = await init({
           container: container.current,
+          branding: false,
           media: templateMediaProvider(),
           customBlocks: TEMPLATICAL_CUSTOM_BLOCKS,
           changeDebounce: AUTO_SAVE_DEBOUNCE_MS,
