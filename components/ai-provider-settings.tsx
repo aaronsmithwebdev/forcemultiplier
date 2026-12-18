@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Check,
   ExternalLink,
@@ -29,6 +29,13 @@ type ProviderRow = {
   checkedAt: string | null;
   error: string | null;
   updatedAt: string | null;
+};
+
+type LiveModelsEntry = {
+  chatModels: ModelOption[];
+  imageModels: ModelOption[];
+  source: "live" | "fallback";
+  error?: string;
 };
 
 type UsageBucket = {
@@ -65,6 +72,28 @@ function isPreset(options: ModelOption[], value: string) {
   return options.some((opt) => opt.id === value);
 }
 
+function filterModels(
+  options: ModelOption[],
+  query: string,
+  currentValue: string,
+) {
+  const q = query.trim().toLowerCase();
+  if (!q) return options;
+  const matched = options.filter(
+    (opt) =>
+      opt.id.toLowerCase().includes(q) || opt.label.toLowerCase().includes(q),
+  );
+  if (
+    currentValue &&
+    !matched.some((opt) => opt.id === currentValue) &&
+    options.some((opt) => opt.id === currentValue)
+  ) {
+    const currentOpt = options.find((opt) => opt.id === currentValue);
+    if (currentOpt) return [currentOpt, ...matched];
+  }
+  return matched;
+}
+
 export function AiProviderSettings() {
   const date = useDate();
   const [state, setState] = useState<AiAdminState | null>(null);
@@ -74,6 +103,12 @@ export function AiProviderSettings() {
     openai: { apiKey: "", chatModel: "", imageModel: "" },
     gemini: { apiKey: "", chatModel: "", imageModel: "" },
   });
+  const [liveModels, setLiveModels] = useState<
+    Partial<Record<AiProvider, LiveModelsEntry>>
+  >({});
+  const [loadingModelsFor, setLoadingModelsFor] = useState<AiProvider | "">("");
+  const [chatModelSearch, setChatModelSearch] = useState("");
+  const [imageModelSearch, setImageModelSearch] = useState("");
   const [chatProvider, setChatProvider] = useState<AiProvider | "">("");
   const [imageProvider, setImageProvider] = useState<AiProvider | "">("");
   const [dailyLimit, setDailyLimit] = useState("100");
@@ -108,6 +143,28 @@ export function AiProviderSettings() {
     }
   }
 
+  const fetchLiveModels = useCallback(async (provider: AiProvider) => {
+    setLoadingModelsFor(provider);
+    try {
+      const data: LiveModelsEntry = await api(
+        `ai/config/providers/${provider}/models`,
+      );
+      setLiveModels((prev) => ({ ...prev, [provider]: data }));
+    } catch (cause) {
+      setLiveModels((prev) => ({
+        ...prev,
+        [provider]: {
+          chatModels: prev[provider]?.chatModels ?? [],
+          imageModels: prev[provider]?.imageModels ?? [],
+          source: "fallback",
+          error: (cause as Error).message,
+        },
+      }));
+    } finally {
+      setLoadingModelsFor((curr) => (curr === provider ? "" : curr));
+    }
+  }, []);
+
   useEffect(() => {
     api("ai/config")
       .then((next: AiAdminState) => hydrate(next, true))
@@ -118,8 +175,42 @@ export function AiProviderSettings() {
     (p) => p.provider === activeTab,
   );
   const currentDraft = drafts[activeTab];
+  const currentLive = liveModels[activeTab];
   const configuredProviders =
     state?.providers.filter((p) => p.configured) ?? [];
+
+  useEffect(() => {
+    if (!currentProvider) return;
+    if (liveModels[activeTab]) return;
+    if (activeTab === "openrouter" || currentProvider.configured) {
+      void fetchLiveModels(activeTab);
+    }
+  }, [activeTab, currentProvider, fetchLiveModels, liveModels]);
+
+  const allChatModels = currentLive?.chatModels.length
+    ? currentLive.chatModels
+    : (currentProvider?.chatModels ?? []);
+  const allImageModels = currentLive?.imageModels.length
+    ? currentLive.imageModels
+    : (currentProvider?.imageModels ?? []);
+  const filteredChatModels = filterModels(
+    allChatModels,
+    chatModelSearch,
+    currentDraft.chatModel,
+  );
+  const filteredImageModels = filterModels(
+    allImageModels,
+    imageModelSearch,
+    currentDraft.imageModel,
+  );
+  const chatModelMissingFromLive =
+    currentLive?.source === "live" &&
+    Boolean(currentDraft.chatModel) &&
+    !isPreset(allChatModels, currentDraft.chatModel);
+  const imageModelMissingFromLive =
+    currentLive?.source === "live" &&
+    Boolean(currentDraft.imageModel) &&
+    !isPreset(allImageModels, currentDraft.imageModel);
 
   async function saveProvider(provider: AiProvider) {
     const draft = drafts[provider];
@@ -140,6 +231,7 @@ export function AiProviderSettings() {
       setMessage(
         `${next.providers.find((p) => p.provider === provider)?.label} settings saved.`,
       );
+      void fetchLiveModels(provider);
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -211,6 +303,9 @@ export function AiProviderSettings() {
     }
   }
 
+  const showProviderError =
+    Boolean(currentProvider?.error) && currentProvider?.error !== error;
+
   return (
     <section className="card connection-card ai-connection-card">
       <div className="connection-card-top">
@@ -249,6 +344,8 @@ export function AiProviderSettings() {
                   className={`ai-provider-tab ${activeTab === p.provider ? "active" : ""}`}
                   onClick={() => {
                     setActiveTab(p.provider);
+                    setChatModelSearch("");
+                    setImageModelSearch("");
                     setError("");
                     setMessage("");
                   }}
@@ -267,18 +364,45 @@ export function AiProviderSettings() {
               <div className="ai-provider-form">
                 <div className="ai-provider-form-head">
                   <strong>{currentProvider.label}</strong>
-                  <a
-                    href={currentProvider.docsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="ai-external-link"
-                  >
-                    Get API key <ExternalLink size={13} />
-                  </a>
+                  <div className="ai-provider-head-actions">
+                    {(activeTab === "openrouter" ||
+                      currentProvider.configured) && (
+                      <button
+                        type="button"
+                        className="ai-mini-btn"
+                        disabled={loadingModelsFor === activeTab}
+                        onClick={() => void fetchLiveModels(activeTab)}
+                      >
+                        <RefreshCw
+                          size={12}
+                          className={
+                            loadingModelsFor === activeTab ? "spin" : ""
+                          }
+                        />{" "}
+                        {loadingModelsFor === activeTab
+                          ? "Loading models…"
+                          : "Refresh models"}
+                      </button>
+                    )}
+                    <a
+                      href={currentProvider.docsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ai-external-link"
+                    >
+                      Get API key <ExternalLink size={13} />
+                    </a>
+                  </div>
                 </div>
 
-                {currentProvider.error && (
-                  <Notice message={currentProvider.error} />
+                {showProviderError && (
+                  <Notice message={currentProvider.error!} />
+                )}
+                {currentLive?.error && (
+                  <p className="ai-model-hint">
+                    Could not refresh live model list ({currentLive.error}).
+                    Showing fallback presets or enter any model ID manually.
+                  </p>
                 )}
 
                 <label>
@@ -312,13 +436,28 @@ export function AiProviderSettings() {
 
                 <div className="ai-model-grid">
                   <label>
-                    Chat &amp; email design model
+                    Chat &amp; email design model{" "}
+                    <small>
+                      (
+                      {currentLive?.source === "live"
+                        ? `${allChatModels.length} live`
+                        : "presets"}
+                      )
+                    </small>
+                    {allChatModels.length > 10 && (
+                      <input
+                        className="ai-model-search"
+                        type="search"
+                        placeholder="Filter chat models (e.g. claude, gpt, gemini)…"
+                        value={chatModelSearch}
+                        onChange={(event) =>
+                          setChatModelSearch(event.target.value)
+                        }
+                      />
+                    )}
                     <select
                       value={
-                        isPreset(
-                          currentProvider.chatModels,
-                          currentDraft.chatModel,
-                        )
+                        isPreset(allChatModels, currentDraft.chatModel)
                           ? currentDraft.chatModel
                           : CUSTOM_OPTION
                       }
@@ -336,12 +475,18 @@ export function AiProviderSettings() {
                         }));
                       }}
                     >
-                      {currentProvider.chatModels.map((opt) => (
+                      {!isPreset(allChatModels, currentDraft.chatModel) && (
+                        <option value={CUSTOM_OPTION}>
+                          {currentDraft.chatModel
+                            ? `Custom: ${currentDraft.chatModel}`
+                            : "Custom model ID…"}
+                        </option>
+                      )}
+                      {filteredChatModels.map((opt) => (
                         <option key={opt.id} value={opt.id}>
                           {opt.label}
                         </option>
                       ))}
-                      <option value={CUSTOM_OPTION}>Custom model ID…</option>
                     </select>
                     <input
                       className="ai-custom-model-input"
@@ -358,16 +503,37 @@ export function AiProviderSettings() {
                         }))
                       }
                     />
+                    {chatModelMissingFromLive && (
+                      <small className="ai-model-warning">
+                        Not found in live models — select an available model
+                        above and click Save changes.
+                      </small>
+                    )}
                   </label>
 
                   <label>
-                    Banner image model
+                    Banner image model{" "}
+                    <small>
+                      (
+                      {currentLive?.source === "live"
+                        ? `${allImageModels.length} live`
+                        : "presets"}
+                      )
+                    </small>
+                    {allImageModels.length > 10 && (
+                      <input
+                        className="ai-model-search"
+                        type="search"
+                        placeholder="Filter image models…"
+                        value={imageModelSearch}
+                        onChange={(event) =>
+                          setImageModelSearch(event.target.value)
+                        }
+                      />
+                    )}
                     <select
                       value={
-                        isPreset(
-                          currentProvider.imageModels,
-                          currentDraft.imageModel,
-                        )
+                        isPreset(allImageModels, currentDraft.imageModel)
                           ? currentDraft.imageModel
                           : CUSTOM_OPTION
                       }
@@ -385,12 +551,18 @@ export function AiProviderSettings() {
                         }));
                       }}
                     >
-                      {currentProvider.imageModels.map((opt) => (
+                      {!isPreset(allImageModels, currentDraft.imageModel) && (
+                        <option value={CUSTOM_OPTION}>
+                          {currentDraft.imageModel
+                            ? `Custom: ${currentDraft.imageModel}`
+                            : "Custom model ID…"}
+                        </option>
+                      )}
+                      {filteredImageModels.map((opt) => (
                         <option key={opt.id} value={opt.id}>
                           {opt.label}
                         </option>
                       ))}
-                      <option value={CUSTOM_OPTION}>Custom model ID…</option>
                     </select>
                     <input
                       className="ai-custom-model-input"
@@ -407,6 +579,12 @@ export function AiProviderSettings() {
                         }))
                       }
                     />
+                    {imageModelMissingFromLive && (
+                      <small className="ai-model-warning">
+                        Not found in live image models — select an available
+                        model above and click Save changes.
+                      </small>
+                    )}
                   </label>
                 </div>
 

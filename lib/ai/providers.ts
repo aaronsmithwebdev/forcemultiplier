@@ -859,3 +859,220 @@ export async function testAiProviderConnection(
     reply: result.text.trim().slice(0, 60) || "OK",
   };
 }
+
+export type AiModelOption = { id: string; label: string };
+
+export type AiProviderModelList = {
+  chatModels: AiModelOption[];
+  imageModels: AiModelOption[];
+  source: "live" | "fallback";
+};
+
+function priorityVendorRank(id: string): number {
+  if (id === "openrouter/auto") return 0;
+  if (id.startsWith("anthropic/")) return 1;
+  if (id.startsWith("openai/")) return 2;
+  if (id.startsWith("google/")) return 3;
+  return 4;
+}
+
+export async function listAiProviderModels(
+  provider: AiProvider,
+  apiKey?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<AiProviderModelList> {
+  if (provider === "openrouter") {
+    const headers: Record<string, string> = {};
+    if (apiKey?.trim()) headers.Authorization = `Bearer ${apiKey.trim()}`;
+    const response = await fetchImpl(
+      "https://openrouter.ai/api/v1/models?output_modalities=all",
+      {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(20000),
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => "");
+      throw new AppError(
+        providerErrorMessage("openrouter", response.status, bodyText),
+        response.status >= 400 && response.status < 500 ? response.status : 502,
+      );
+    }
+    const payload = (await response.json()) as {
+      data?: {
+        id?: string;
+        name?: string;
+        created?: number;
+        architecture?: {
+          modality?: string;
+          output_modalities?: string[];
+        };
+        supported_parameters?: string[];
+      }[];
+    };
+    const rows = (payload.data ?? []).filter(
+      (item): item is NonNullable<typeof item> & { id: string } =>
+        typeof item?.id === "string" && item.id.length > 0,
+    );
+
+    const sortRows = (list: typeof rows) =>
+      [...list].sort((a, b) => {
+        const rankDiff = priorityVendorRank(a.id) - priorityVendorRank(b.id);
+        if (rankDiff !== 0) return rankDiff;
+        const createdDiff = (b.created ?? 0) - (a.created ?? 0);
+        if (createdDiff !== 0) return createdDiff;
+        return a.id.localeCompare(b.id);
+      });
+
+    const chatRows = sortRows(
+      rows.filter((item) => {
+        const outputs = item.architecture?.output_modalities ?? [];
+        const hasText =
+          outputs.includes("text") ||
+          item.architecture?.modality?.includes("->text") === true ||
+          outputs.length === 0;
+        const supportsTools =
+          item.id === "openrouter/auto" ||
+          (item.supported_parameters ?? []).includes("tools");
+        return hasText && supportsTools;
+      }),
+    );
+
+    const imageRows = sortRows(
+      rows.filter((item) => {
+        const outputs = item.architecture?.output_modalities ?? [];
+        return (
+          outputs.includes("image") ||
+          item.architecture?.modality?.includes("->image") === true
+        );
+      }),
+    );
+
+    const toOption = (item: { id: string; name?: string }): AiModelOption => ({
+      id: item.id,
+      label:
+        item.name && item.name.trim() && item.name.trim() !== item.id
+          ? `${item.name.trim()} (${item.id})`
+          : item.id,
+    });
+
+    return {
+      chatModels: chatRows.map(toOption),
+      imageModels: imageRows.map(toOption),
+      source: "live",
+    };
+  }
+
+  if (provider === "openai") {
+    if (!apiKey?.trim()) {
+      return { chatModels: [], imageModels: [], source: "fallback" };
+    }
+    const response = await fetchImpl(openAiEndpoint("openai", "/models"), {
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey.trim()}` },
+      signal: AbortSignal.timeout(20000),
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => "");
+      throw new AppError(
+        providerErrorMessage("openai", response.status, bodyText),
+        response.status >= 400 && response.status < 500 ? response.status : 502,
+      );
+    }
+    const payload = (await response.json()) as {
+      data?: { id?: string; created?: number }[];
+    };
+    const rows = (payload.data ?? [])
+      .filter(
+        (item): item is { id: string; created?: number } =>
+          typeof item?.id === "string" && item.id.length > 0,
+      )
+      .sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+
+    const imageModels = rows
+      .filter((item) => /(?:^|-)image|^dall-e/i.test(item.id))
+      .map((item) => ({ id: item.id, label: item.id }));
+
+    const chatModels = rows
+      .filter(
+        (item) =>
+          /^(?:gpt-|o[1-9]|chatgpt-)/i.test(item.id) &&
+          !/(?:image|audio|realtime|transcribe|tts|embed|moderation|instruct|whisper|sora|search-preview|codex)/i.test(
+            item.id,
+          ),
+      )
+      .map((item) => ({ id: item.id, label: item.id }));
+
+    return { chatModels, imageModels, source: "live" };
+  }
+
+  if (!apiKey?.trim()) {
+    return { chatModels: [], imageModels: [], source: "fallback" };
+  }
+  const response = await fetchImpl(
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+    {
+      method: "GET",
+      headers: { "x-goog-api-key": apiKey.trim() },
+      signal: AbortSignal.timeout(20000),
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "");
+    throw new AppError(
+      providerErrorMessage("gemini", response.status, bodyText),
+      response.status >= 400 && response.status < 500 ? response.status : 502,
+    );
+  }
+  const payload = (await response.json()) as {
+    models?: {
+      name?: string;
+      displayName?: string;
+      supportedGenerationMethods?: string[];
+    }[];
+  };
+  const rows = (payload.models ?? [])
+    .map((item) => ({
+      id: (item.name ?? "").replace(/^models\//, ""),
+      displayName: item.displayName?.trim() || "",
+      methods: item.supportedGenerationMethods ?? [],
+    }))
+    .filter((item) => Boolean(item.id));
+
+  const toOption = (item: {
+    id: string;
+    displayName: string;
+  }): AiModelOption => ({
+    id: item.id,
+    label:
+      item.displayName && item.displayName !== item.id
+        ? `${item.displayName} (${item.id})`
+        : item.id,
+  });
+
+  const imageModels = rows
+    .filter(
+      (item) =>
+        /(?:image|imagen)/i.test(item.id) &&
+        (item.methods.includes("generateContent") ||
+          item.methods.includes("predict")),
+    )
+    .map(toOption);
+
+  const chatModels = rows
+    .filter(
+      (item) =>
+        /^gemini-/i.test(item.id) &&
+        item.methods.includes("generateContent") &&
+        !/(?:image|imagen|embedding|tts|audio|live|aqa|robotics|computer-use)/i.test(
+          item.id,
+        ),
+    )
+    .map(toOption);
+
+  return { chatModels, imageModels, source: "live" };
+}

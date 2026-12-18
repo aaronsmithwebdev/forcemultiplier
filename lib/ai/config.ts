@@ -39,12 +39,10 @@ export const AI_PROVIDER_CATALOG: Record<
     shortCode: "OR",
     keyPlaceholder: "sk-or-v1-...",
     docsUrl: "https://openrouter.ai/keys",
-    defaultChatModel: "anthropic/claude-sonnet-4",
+    defaultChatModel: "openrouter/auto",
     chatModels: [
-      {
-        id: "anthropic/claude-sonnet-4",
-        label: "Claude Sonnet 4 (Recommended)",
-      },
+      { id: "openrouter/auto", label: "OpenRouter Auto (Recommended)" },
+      { id: "anthropic/claude-sonnet-4.5", label: "Claude Sonnet 4.5" },
       { id: "openai/gpt-4.1", label: "OpenAI GPT-4.1" },
       { id: "google/gemini-2.5-pro", label: "Google Gemini 2.5 Pro" },
       {
@@ -363,6 +361,16 @@ export async function recordAiProviderCheck(
       error,
     },
   });
+}
+
+export async function getOptionalProviderApiKey(
+  provider: AiProvider,
+): Promise<string | undefined> {
+  const row = await db.aiProviderConfig.findUnique({
+    where: { provider },
+    select: { encryptedApiKey: true },
+  });
+  return row ? decrypt(row.encryptedApiKey) : undefined;
 }
 
 export async function getStoredProviderCredentials(provider: AiProvider) {

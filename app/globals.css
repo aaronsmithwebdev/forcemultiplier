@@ -5074,6 +5074,12 @@ a.results-link-url:hover {
 /* Connections AI provider card */
 .ai-connection-card {
   grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-connection-card .notice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ai-provider-logo {
   background: var(--mint);
@@ -5094,6 +5100,7 @@ a.results-link-url:hover {
   background: #fafbf9;
   border: 1px solid var(--line);
   border-radius: 9px;
+  min-width: 0;
   padding: 16px;
 }
 .ai-workspace-panel h3 {
@@ -5143,8 +5150,33 @@ a.results-link-url:hover {
 .ai-provider-form-head {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+.ai-provider-head-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ai-model-search {
+  font-size: 12px;
+  margin-bottom: 6px;
+  padding: 7px 9px;
+}
+.ai-model-hint {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0 10px;
+}
+.ai-model-warning {
+  color: #8a5300;
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  margin-top: 5px;
 }
 .ai-external-link {
   align-items: center;

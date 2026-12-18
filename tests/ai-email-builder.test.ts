@@ -10,6 +10,7 @@ import { detectImageContentType } from "../lib/ai/media";
 import {
   callAiChat,
   generateAiImage,
+  listAiProviderModels,
   sanitizeSchemaForGemini,
 } from "../lib/ai/providers";
 
@@ -344,4 +345,113 @@ test("generateAiImage decodes banner images across OpenAI, Gemini, and OpenRoute
       }),
   );
   assert.equal(detectImageContentType(openRouterImg.bytes), "image/png");
+});
+
+test("listAiProviderModels parses live chat and image models for OpenRouter, OpenAI, and Gemini", async () => {
+  let openRouterUrl = "";
+  const orModels = await listAiProviderModels(
+    "openrouter",
+    "sk-or-test",
+    async (input) => {
+      openRouterUrl = String(input);
+      return Response.json({
+        data: [
+          {
+            id: "openrouter/auto",
+            name: "Auto Router",
+            architecture: { output_modalities: ["text"] },
+            supported_parameters: [],
+          },
+          {
+            id: "anthropic/claude-sonnet-4.5",
+            name: "Claude Sonnet 4.5",
+            created: 200,
+            architecture: { output_modalities: ["text"] },
+            supported_parameters: ["tools", "temperature"],
+          },
+          {
+            id: "legacy/no-tools-model",
+            name: "Legacy Text Only",
+            created: 100,
+            architecture: { output_modalities: ["text"] },
+            supported_parameters: ["temperature"],
+          },
+          {
+            id: "google/gemini-2.5-flash-image",
+            name: "Gemini 2.5 Flash Image",
+            created: 300,
+            architecture: { output_modalities: ["image", "text"] },
+            supported_parameters: [],
+          },
+        ],
+      });
+    },
+  );
+  assert.equal(
+    openRouterUrl,
+    "https://openrouter.ai/api/v1/models?output_modalities=all",
+  );
+  assert.equal(orModels.source, "live");
+  assert.deepEqual(
+    orModels.chatModels.map((m) => m.id),
+    ["openrouter/auto", "anthropic/claude-sonnet-4.5"],
+  );
+  assert.deepEqual(
+    orModels.imageModels.map((m) => m.id),
+    ["google/gemini-2.5-flash-image"],
+  );
+
+  const openAiModels = await listAiProviderModels(
+    "openai",
+    "sk-test",
+    async () =>
+      Response.json({
+        data: [
+          { id: "gpt-4.1", created: 200 },
+          { id: "gpt-image-1", created: 300 },
+          { id: "text-embedding-3-large", created: 100 },
+        ],
+      }),
+  );
+  assert.deepEqual(
+    openAiModels.chatModels.map((m) => m.id),
+    ["gpt-4.1"],
+  );
+  assert.deepEqual(
+    openAiModels.imageModels.map((m) => m.id),
+    ["gpt-image-1"],
+  );
+
+  const geminiModels = await listAiProviderModels(
+    "gemini",
+    "AIza-test",
+    async () =>
+      Response.json({
+        models: [
+          {
+            name: "models/gemini-2.5-pro",
+            displayName: "Gemini 2.5 Pro",
+            supportedGenerationMethods: ["generateContent"],
+          },
+          {
+            name: "models/gemini-2.5-flash-image",
+            displayName: "Gemini 2.5 Flash Image",
+            supportedGenerationMethods: ["generateContent"],
+          },
+          {
+            name: "models/text-embedding-004",
+            displayName: "Embedding",
+            supportedGenerationMethods: ["embedContent"],
+          },
+        ],
+      }),
+  );
+  assert.deepEqual(
+    geminiModels.chatModels.map((m) => m.id),
+    ["gemini-2.5-pro"],
+  );
+  assert.deepEqual(
+    geminiModels.imageModels.map((m) => m.id),
+    ["gemini-2.5-flash-image"],
+  );
 });

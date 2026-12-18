@@ -219,9 +219,11 @@ import {
 } from "@/lib/campaign-results";
 import { APPLE_FEED_ID, refreshAppleIpFeed } from "@/lib/campaign-tracking";
 import {
+  AI_PROVIDER_CATALOG,
   aiAdminState,
   aiPublicStatus,
   deleteAiProviderConfig,
+  getOptionalProviderApiKey,
   getStoredProviderCredentials,
   isAiProvider,
   recordAiProviderCheck,
@@ -229,7 +231,10 @@ import {
   saveAiWorkspaceSettings,
   type AiProvider,
 } from "@/lib/ai/config";
-import { testAiProviderConnection } from "@/lib/ai/providers";
+import {
+  listAiProviderModels,
+  testAiProviderConnection,
+} from "@/lib/ai/providers";
 import {
   clearAiConversation,
   generateStandaloneBanner,
@@ -1321,6 +1326,23 @@ async function handle(
       }
       if (!p[4] && method === "DELETE") {
         return json(await deleteAiProviderConfig(provider));
+      }
+      if (p[4] === "models" && !p[5] && method === "GET") {
+        const apiKey = await getOptionalProviderApiKey(provider);
+        const live = await listAiProviderModels(provider, apiKey);
+        const catalog = AI_PROVIDER_CATALOG[provider];
+        return json({
+          chatModels: live.chatModels.length
+            ? live.chatModels
+            : [...catalog.chatModels],
+          imageModels: live.imageModels.length
+            ? live.imageModels
+            : [...catalog.imageModels],
+          source:
+            live.chatModels.length || live.imageModels.length
+              ? live.source
+              : "fallback",
+        });
       }
       if (p[4] === "test" && !p[5] && method === "POST") {
         const creds = await getStoredProviderCredentials(provider);
