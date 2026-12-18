@@ -21,6 +21,12 @@ export type BrandColors = {
   text?: string;
 };
 
+export type BrandPalette = BrandColors & {
+  id: string;
+  name: string;
+  notes?: string;
+};
+
 export const AI_PROVIDER_CATALOG: Record<
   AiProvider,
   {
@@ -129,6 +135,53 @@ function normalizeBrandColors(value: unknown): BrandColors {
   return out;
 }
 
+export function normalizeBrandPalettes(value: unknown): BrandPalette[] {
+  if (Array.isArray(value)) {
+    const seen = new Set<string>();
+    const result: BrandPalette[] = [];
+    for (const item of value) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const name =
+        typeof obj.name === "string" ? obj.name.trim().slice(0, 80) : "";
+      if (!name) continue;
+      const rawId =
+        typeof obj.id === "string" && /^[a-z0-9_-]{1,64}$/i.test(obj.id.trim())
+          ? obj.id.trim()
+          : name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-|-$/g, "")
+              .slice(0, 40) || `palette-${result.length + 1}`;
+      let id = rawId;
+      let suffix = 2;
+      while (seen.has(id)) {
+        id = `${rawId}-${suffix++}`;
+      }
+      seen.add(id);
+      const colors = normalizeBrandColors(obj);
+      const notes =
+        typeof obj.notes === "string" && obj.notes.trim()
+          ? obj.notes.trim().slice(0, 400)
+          : undefined;
+      result.push({
+        id,
+        name,
+        ...colors,
+        ...(notes ? { notes } : {}),
+      });
+      if (result.length >= 12) break;
+    }
+    return result;
+  }
+  // Backward compatibility: migrate legacy single BrandColors object transparently.
+  const legacy = normalizeBrandColors(value);
+  if (Object.keys(legacy).length > 0) {
+    return [{ id: "default", name: "Default brand", ...legacy }];
+  }
+  return [];
+}
+
 export type ResolvedAiRuntime = {
   provider: AiProvider;
   apiKey: string;
@@ -159,6 +212,7 @@ export async function aiPublicStatus() {
     chatModel: chatConfig?.chatModel ?? null,
     imageProvider,
     imageModel: imageConfig?.imageModel ?? null,
+    brandPalettes: normalizeBrandPalettes(settings.brandColors),
   };
 }
 
@@ -213,7 +267,7 @@ export async function aiAdminState() {
     imageProvider,
     dailyLimit: settings.aiDailyLimit,
     imageDailyLimit: settings.aiImageDailyLimit,
-    brandColors: normalizeBrandColors(settings.brandColors),
+    brandPalettes: normalizeBrandPalettes(settings.brandColors),
     brandVoice: settings.brandVoice ?? "",
     providers,
     usage: {
@@ -314,7 +368,8 @@ export async function saveAiWorkspaceSettings(input: {
   imageProvider?: AiProvider | null;
   dailyLimit: number;
   imageDailyLimit: number;
-  brandColors: BrandColors;
+  brandPalettes?: BrandPalette[];
+  brandColors?: BrandColors;
   brandVoice: string;
 }) {
   const configs = await db.aiProviderConfig.findMany({
@@ -333,6 +388,9 @@ export async function saveAiWorkspaceSettings(input: {
       400,
     );
   }
+  const palettes = normalizeBrandPalettes(
+    input.brandPalettes !== undefined ? input.brandPalettes : input.brandColors,
+  );
   await workspaceRow();
   await db.workspaceSettings.update({
     where: { id: SETTINGS_ID },
@@ -341,9 +399,7 @@ export async function saveAiWorkspaceSettings(input: {
       aiImageProvider: input.imageProvider ?? null,
       aiDailyLimit: input.dailyLimit,
       aiImageDailyLimit: input.imageDailyLimit,
-      brandColors: normalizeBrandColors(
-        input.brandColors,
-      ) as Prisma.InputJsonValue,
+      brandColors: palettes as unknown as Prisma.InputJsonValue,
       brandVoice: input.brandVoice.trim() || null,
     },
   });
@@ -395,7 +451,7 @@ export async function resolveAiRuntime(): Promise<{
   brand: {
     businessName: string | null;
     logoUrl: string | null;
-    colors: BrandColors;
+    palettes: BrandPalette[];
     voice: string | null;
   };
   limits: {
@@ -437,7 +493,7 @@ export async function resolveAiRuntime(): Promise<{
     brand: {
       businessName: settings.businessName,
       logoUrl: settings.logoUrl,
-      colors: normalizeBrandColors(settings.brandColors),
+      palettes: normalizeBrandPalettes(settings.brandColors),
       voice: settings.brandVoice,
     },
     limits: {

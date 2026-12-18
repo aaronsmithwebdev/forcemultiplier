@@ -5208,11 +5208,84 @@ a.results-link-url:hover {
 .ai-brand-colors {
   margin: 12px 0;
 }
+.ai-palettes-head {
+  align-items: flex-start;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
 .ai-brand-colors-label {
   display: block;
   font-size: 13px;
   font-weight: 600;
-  margin-bottom: 8px;
+}
+.ai-brand-colors-label small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.ai-palettes-empty {
+  background: #fff;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+  padding: 12px;
+}
+.ai-palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-palette-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.ai-palette-card-head {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+.ai-palette-card-head input {
+  flex: 1;
+  font-weight: 600;
+  padding: 7px 10px;
+}
+.ai-palette-notes {
+  font-size: 12px;
+  padding: 7px 10px;
+}
+.ai-palette-bar {
+  align-items: center;
+  background: #f8faf7;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  display: flex;
+  gap: 8px;
+  padding: 7px 12px;
+}
+.ai-palette-bar select {
+  flex: 1;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.ai-palette-dots {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ai-palette-dots > span {
+  border: 1px solid rgba(29, 48, 41, 0.2);
+  border-radius: 999px;
+  height: 13px;
+  width: 13px;
 }
 .ai-color-row {
   display: grid;

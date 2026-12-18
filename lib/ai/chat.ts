@@ -11,7 +11,7 @@ import { AppError } from "../errors";
 import {
   enforceAiUsageLimit,
   resolveAiRuntime,
-  type BrandColors,
+  type BrandPalette,
 } from "./config";
 import {
   applyAiDesignUpdate,
@@ -189,6 +189,20 @@ export async function revertAiMessage(messageId: string, userId: string) {
   return { content };
 }
 
+function formatPaletteDescription(palette: BrandPalette) {
+  const swatches = [
+    palette.primary ? `primary ${palette.primary}` : null,
+    palette.accent ? `accent ${palette.accent}` : null,
+    palette.background ? `background ${palette.background}` : null,
+    palette.surface ? `surface ${palette.surface}` : null,
+    palette.text ? `text ${palette.text}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const note = palette.notes ? ` — Notes: ${palette.notes}` : "";
+  return `"${palette.name}" (${swatches || "no hex colors set"})${note}`;
+}
+
 function buildSystemPrompt(input: {
   scopeKind: "campaign" | "template";
   name: string;
@@ -196,9 +210,10 @@ function buildSystemPrompt(input: {
   brand: {
     businessName: string | null;
     logoUrl: string | null;
-    colors: BrandColors;
+    palettes: BrandPalette[];
     voice: string | null;
   };
+  selectedPalette: BrandPalette | null;
   mergeTags: MergeTag[];
   currentContent: TemplateContent;
 }) {
@@ -206,6 +221,24 @@ function buildSystemPrompt(input: {
     .slice(0, 40)
     .map((t) => `${t.value} (${t.label})`)
     .join(", ");
+
+  let paletteLines: string;
+  if (input.selectedPalette) {
+    paletteLines = `- SELECTED BRAND PALETTE (use these exact colors for buttons, headings, accents, backgrounds, and banner art direction): ${formatPaletteDescription(input.selectedPalette)}`;
+  } else if (input.brand.palettes.length === 1) {
+    paletteLines = `- Brand Color Palette: ${formatPaletteDescription(input.brand.palettes[0]!)}`;
+  } else if (input.brand.palettes.length > 1) {
+    paletteLines = [
+      "- Available Brand Color Palettes (pick the palette that best matches the campaign name or user prompt; default to the first if unspecified):",
+      ...input.brand.palettes.map(
+        (palette) => `  * ${formatPaletteDescription(palette)}`,
+      ),
+    ].join("\n");
+  } else {
+    paletteLines =
+      "- Default palette: primary #256248 (forest green), dark #123c2e, warm accent #d4a36a, background #f6f7f4, surface #ffffff, ink #1d3029.";
+  }
+
   const brandLines = [
     input.brand.businessName
       ? `- Organization / Business Name: ${input.brand.businessName}`
@@ -213,9 +246,7 @@ function buildSystemPrompt(input: {
     input.brand.logoUrl
       ? `- Official Logo URL (valid & ready to use in image blocks): ${input.brand.logoUrl}`
       : null,
-    Object.keys(input.brand.colors).length
-      ? `- Brand Colors: ${JSON.stringify(input.brand.colors)}`
-      : "- Default palette: primary #256248 (forest green), dark #123c2e, warm accent #d4a36a, background #f6f7f4, surface #ffffff, ink #1d3029.",
+    paletteLines,
     input.brand.voice
       ? `- Brand Voice & Guidelines: ${input.brand.voice}`
       : null,
@@ -439,11 +470,15 @@ export async function runAiChatTurn(
     message: string;
     currentContent: TemplateContent;
     referenceImageUrl?: string;
+    paletteId?: string;
   },
   emit: (event: AiStreamEvent) => void,
 ) {
   const runtime = await resolveAiRuntime();
   await enforceAiUsageLimit("chat", runtime.limits.dailyMessages);
+  const selectedPalette = input.paletteId
+    ? (runtime.brand.palettes.find((p) => p.id === input.paletteId) ?? null)
+    : null;
 
   let targetName = "";
   let footerContent: TemplateContent | null = null;
@@ -533,6 +568,7 @@ export async function runAiChatTurn(
         name: targetName,
         hasAttachedFooter: Boolean(footerContent),
         brand: runtime.brand,
+        selectedPalette,
         mergeTags,
         currentContent: workingContent,
       }),
@@ -643,8 +679,28 @@ export async function runAiChatTurn(
             ? ((await fetchWorkspaceReferenceImage(refUrl)) ?? undefined)
             : undefined;
 
+          const paletteColorHint = selectedPalette
+            ? [
+                `Use the "${selectedPalette.name}" palette:`,
+                selectedPalette.primary
+                  ? `primary ${selectedPalette.primary}`
+                  : null,
+                selectedPalette.accent
+                  ? `accent ${selectedPalette.accent}`
+                  : null,
+                selectedPalette.background
+                  ? `background ${selectedPalette.background}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            : "";
+          const bannerPrompt = paletteColorHint
+            ? `${prompt}\n\n${paletteColorHint}`
+            : prompt;
+
           const generated = await generateAiImage(runtime.image, {
-            prompt,
+            prompt: bannerPrompt,
             aspectRatio,
             referenceImage,
           });
@@ -872,6 +928,7 @@ export async function generateStandaloneBanner(input: {
   alt?: string;
   aspectRatio: BannerAspectRatio;
   referenceImageUrl?: string;
+  paletteId?: string;
 }) {
   const runtime = await resolveAiRuntime();
   await enforceAiUsageLimit("image", runtime.limits.dailyImages);
@@ -881,14 +938,21 @@ export async function generateStandaloneBanner(input: {
       undefined)
     : undefined;
 
+  const activePalette =
+    (input.paletteId
+      ? runtime.brand.palettes.find((p) => p.id === input.paletteId)
+      : null) ??
+    (runtime.brand.palettes.length === 1 ? runtime.brand.palettes[0] : null);
+
   const brandHint = [
     runtime.brand.businessName ? `Brand: ${runtime.brand.businessName}.` : "",
-    runtime.brand.colors.primary
-      ? `Primary color: ${runtime.brand.colors.primary}.`
+    activePalette ? `Palette: ${activePalette.name}.` : "",
+    activePalette?.primary ? `Primary color: ${activePalette.primary}.` : "",
+    activePalette?.accent ? `Accent color: ${activePalette.accent}.` : "",
+    activePalette?.background
+      ? `Background color: ${activePalette.background}.`
       : "",
-    runtime.brand.colors.accent
-      ? `Accent color: ${runtime.brand.colors.accent}.`
-      : "",
+    activePalette?.notes ? `Style note: ${activePalette.notes}` : "",
   ]
     .filter(Boolean)
     .join(" ");

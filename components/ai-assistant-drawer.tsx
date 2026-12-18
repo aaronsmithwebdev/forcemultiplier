@@ -6,6 +6,7 @@ import {
   Copy as CopyIcon,
   ImagePlus,
   Loader2,
+  Palette,
   RotateCcw,
   Send,
   Sparkles,
@@ -15,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { SectionBlock, TemplateContent } from "@templatical/types";
+import type { BrandPalette } from "@/lib/ai/config";
 import type {
   AiStreamEvent,
   ClientAiMessage,
@@ -30,6 +32,7 @@ type AiPublicStatus = {
   chatModel: string | null;
   imageProvider: string | null;
   imageModel: string | null;
+  brandPalettes: BrandPalette[];
 };
 
 const STARTER_PROMPTS = [
@@ -109,6 +112,7 @@ export function AiAssistantDrawer({
   const [bannerPrompt, setBannerPrompt] = useState("");
   const [bannerRatio, setBannerRatio] = useState<BannerAspectRatio>("16:9");
   const [generatingBanner, setGeneratingBanner] = useState(false);
+  const [selectedPaletteId, setSelectedPaletteId] = useState("");
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -135,6 +139,9 @@ export function AiAssistantDrawer({
       .then(([nextStatus, history]) => {
         setStatus(nextStatus);
         setMessages(history.messages);
+        if (nextStatus.brandPalettes.length === 1) {
+          setSelectedPaletteId(nextStatus.brandPalettes[0]!.id);
+        }
       })
       .catch((cause) => setError((cause as Error).message))
       .finally(() => setLoadingHistory(false));
@@ -197,6 +204,7 @@ export function AiAssistantDrawer({
           message: trimmed,
           currentContent,
           ...(attachedRef ? { referenceImageUrl: attachedRef.url } : {}),
+          ...(selectedPaletteId ? { paletteId: selectedPaletteId } : {}),
         }),
       });
 
@@ -285,6 +293,7 @@ export function AiAssistantDrawer({
           ...(referenceBanner
             ? { referenceImageUrl: referenceBanner.url }
             : {}),
+          ...(selectedPaletteId ? { paletteId: selectedPaletteId } : {}),
         });
       setMessages((prev) => [
         ...prev,
@@ -375,6 +384,10 @@ export function AiAssistantDrawer({
 
   if (!open) return null;
 
+  const palettes = status?.brandPalettes ?? [];
+  const activePalette =
+    palettes.find((item) => item.id === selectedPaletteId) ?? null;
+
   return (
     <aside className="ai-drawer" aria-label="AI Email Assistant">
       <header className="ai-drawer-header">
@@ -426,6 +439,40 @@ export function AiAssistantDrawer({
           </button>
         </div>
       </header>
+
+      {status?.configured && palettes.length > 0 && (
+        <div className="ai-palette-bar">
+          <Palette size={14} />
+          <select
+            aria-label="Brand colour palette"
+            value={selectedPaletteId}
+            onChange={(event) => setSelectedPaletteId(event.target.value)}
+          >
+            {palettes.length > 1 && (
+              <option value="">Auto palette (match prompt)</option>
+            )}
+            {palettes.map((palette) => (
+              <option key={palette.id} value={palette.id}>
+                {palette.name}
+              </option>
+            ))}
+          </select>
+          {activePalette && (
+            <span className="ai-palette-dots" aria-hidden="true">
+              {[
+                activePalette.primary,
+                activePalette.accent,
+                activePalette.background,
+                activePalette.text,
+              ]
+                .filter(Boolean)
+                .map((hex, idx) => (
+                  <span key={idx} style={{ backgroundColor: hex }} />
+                ))}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="ai-drawer-body">
         <Notice message={error} />

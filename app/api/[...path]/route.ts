@@ -1373,6 +1373,16 @@ async function handle(
         .regex(/^#[0-9a-f]{6}$/i)
         .optional()
         .or(z.literal(""));
+      const paletteSchema = z.object({
+        id: z.string().trim().max(64).optional(),
+        name: z.string().trim().min(1).max(80),
+        primary: hexColor,
+        accent: hexColor,
+        background: hexColor,
+        surface: hexColor,
+        text: hexColor,
+        notes: z.string().trim().max(400).optional(),
+      });
       const data = z
         .object({
           chatProvider: z
@@ -1385,6 +1395,7 @@ async function handle(
             .optional(),
           dailyLimit: z.number().int().min(0).max(5000),
           imageDailyLimit: z.number().int().min(0).max(1000),
+          brandPalettes: z.array(paletteSchema).max(12).optional(),
           brandColors: z
             .object({
               primary: hexColor,
@@ -1403,7 +1414,11 @@ async function handle(
           imageProvider: data.imageProvider ?? null,
           dailyLimit: data.dailyLimit,
           imageDailyLimit: data.imageDailyLimit,
-          brandColors: data.brandColors ?? {},
+          brandPalettes: data.brandPalettes?.map((palette, index) => ({
+            ...palette,
+            id: palette.id || `palette-${index + 1}`,
+          })),
+          brandColors: data.brandColors,
           brandVoice: data.brandVoice ?? "",
         }),
       );
@@ -1446,6 +1461,7 @@ async function handle(
             .url({ protocol: /^https$/ })
             .max(2048)
             .optional(),
+          paletteId: z.string().trim().max(64).optional(),
         })
         .refine((v) => Boolean(v.campaignId) !== Boolean(v.templateId), {
           message: "Provide either campaignId or templateId.",
@@ -1462,6 +1478,7 @@ async function handle(
           alt: data.alt,
           aspectRatio: data.aspectRatio,
           referenceImageUrl: data.referenceImageUrl,
+          paletteId: data.paletteId,
         }),
       );
     }

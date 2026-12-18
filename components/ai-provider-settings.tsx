@@ -5,13 +5,14 @@ import {
   ExternalLink,
   KeyRound,
   Palette,
+  Plus,
   RefreshCw,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { api, Badge, Button, Loading, Notice } from "./common";
 import { useDate } from "./time-zone";
-import type { AiProvider, BrandColors } from "@/lib/ai/config";
+import type { AiProvider, BrandPalette } from "@/lib/ai/config";
 
 type ModelOption = { id: string; label: string };
 
@@ -51,7 +52,7 @@ type AiAdminState = {
   imageProvider: AiProvider | null;
   dailyLimit: number;
   imageDailyLimit: number;
-  brandColors: BrandColors;
+  brandPalettes: BrandPalette[];
   brandVoice: string;
   providers: ProviderRow[];
   usage: {
@@ -113,7 +114,7 @@ export function AiProviderSettings() {
   const [imageProvider, setImageProvider] = useState<AiProvider | "">("");
   const [dailyLimit, setDailyLimit] = useState("100");
   const [imageDailyLimit, setImageDailyLimit] = useState("25");
-  const [brandColors, setBrandColors] = useState<BrandColors>({});
+  const [brandPalettes, setBrandPalettes] = useState<BrandPalette[]>([]);
   const [brandVoice, setBrandVoice] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -125,7 +126,7 @@ export function AiProviderSettings() {
     setImageProvider(next.imageProvider ?? "");
     setDailyLimit(String(next.dailyLimit));
     setImageDailyLimit(String(next.imageDailyLimit));
-    setBrandColors(next.brandColors ?? {});
+    setBrandPalettes(next.brandPalettes ?? []);
     setBrandVoice(next.brandVoice ?? "");
     setDrafts((prev) => {
       const updated = { ...prev };
@@ -281,7 +282,45 @@ export function AiProviderSettings() {
     }
   }
 
+  function addPalette() {
+    setBrandPalettes((prev) => [
+      ...prev,
+      {
+        id: `palette-${Date.now().toString(36)}`,
+        name: prev.length === 0 ? "Mito Foundation" : "",
+        primary: "#256248",
+        accent: "#d4a36a",
+        background: "#f6f7f4",
+        text: "#1d3029",
+        notes: "",
+      },
+    ]);
+  }
+
+  function updatePalette(index: number, patch: Partial<BrandPalette>) {
+    setBrandPalettes((prev) =>
+      prev.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+    );
+  }
+
+  function removePalette(index: number) {
+    setBrandPalettes((prev) => prev.filter((_, i) => i !== index));
+  }
+
   async function saveWorkspaceOptions() {
+    const cleanedPalettes = brandPalettes
+      .map((item) => ({
+        ...item,
+        name: item.name.trim(),
+        notes: item.notes?.trim() || undefined,
+      }))
+      .filter((item) => item.name.length > 0);
+    if (brandPalettes.some((item) => !item.name.trim())) {
+      setError(
+        "Give every brand palette a name before saving (or remove empty ones).",
+      );
+      return;
+    }
     setBusy("options");
     setError("");
     setMessage("");
@@ -291,11 +330,11 @@ export function AiProviderSettings() {
         imageProvider: imageProvider || null,
         dailyLimit: Number(dailyLimit),
         imageDailyLimit: Number(imageDailyLimit),
-        brandColors,
+        brandPalettes: cleanedPalettes,
         brandVoice,
       });
       hydrate(next);
-      setMessage("AI workspace preferences and brand kit saved.");
+      setMessage("AI workspace preferences and brand palettes saved.");
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -706,49 +745,107 @@ export function AiProviderSettings() {
             </div>
 
             <div className="ai-brand-colors">
-              <span className="ai-brand-colors-label">
-                Brand palette{" "}
-                <small>(optional hex colors for AI designs)</small>
-              </span>
-              <div className="ai-color-row">
-                {(
-                  [
-                    ["primary", "Primary", "#256248"],
-                    ["accent", "Accent", "#d4a36a"],
-                    ["background", "Background", "#f6f7f4"],
-                    ["text", "Body text", "#1d3029"],
-                  ] as const
-                ).map(([key, label, fallback]) => (
-                  <label key={key} className="ai-color-swatch">
-                    <span>{label}</span>
-                    <div className="ai-color-inputs">
+              <div className="ai-palettes-head">
+                <span className="ai-brand-colors-label">
+                  Brand colour palettes{" "}
+                  <small>
+                    (add separate palettes for different brands or events —
+                    selectable in the AI chat)
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="ai-mini-btn"
+                  disabled={brandPalettes.length >= 12}
+                  onClick={addPalette}
+                >
+                  <Plus size={13} /> Add palette
+                </button>
+              </div>
+
+              {brandPalettes.length === 0 ? (
+                <p className="ai-palettes-empty">
+                  No palettes configured yet. Add one for each brand (for
+                  example, <strong>Mito Foundation</strong> and{" "}
+                  <strong>The Bloody Long Walk</strong>).
+                </p>
+              ) : (
+                <div className="ai-palette-list">
+                  {brandPalettes.map((palette, index) => (
+                    <div key={palette.id} className="ai-palette-card">
+                      <div className="ai-palette-card-head">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          aria-label={`Palette ${index + 1} name`}
+                          placeholder="e.g. Bloody Long Walk or Mito Foundation"
+                          value={palette.name}
+                          onChange={(event) =>
+                            updatePalette(index, { name: event.target.value })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="ai-icon-btn"
+                          title="Remove palette"
+                          aria-label={`Remove ${palette.name || `palette ${index + 1}`}`}
+                          onClick={() => removePalette(index)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                      <div className="ai-color-row">
+                        {(
+                          [
+                            ["primary", "Primary", "#256248"],
+                            ["accent", "Accent", "#d4a36a"],
+                            ["background", "Background", "#f6f7f4"],
+                            ["text", "Body text", "#1d3029"],
+                          ] as const
+                        ).map(([key, label, fallback]) => (
+                          <label key={key} className="ai-color-swatch">
+                            <span>{label}</span>
+                            <div className="ai-color-inputs">
+                              <input
+                                type="color"
+                                aria-label={`${palette.name || `Palette ${index + 1}`} ${label} color picker`}
+                                value={palette[key] || fallback}
+                                onChange={(event) =>
+                                  updatePalette(index, {
+                                    [key]: event.target.value,
+                                  })
+                                }
+                              />
+                              <input
+                                type="text"
+                                maxLength={7}
+                                placeholder={fallback}
+                                value={palette[key] || ""}
+                                onChange={(event) =>
+                                  updatePalette(index, {
+                                    [key]: event.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                          </label>
+                        ))}
+                      </div>
                       <input
-                        type="color"
-                        aria-label={`${label} color picker`}
-                        value={brandColors[key] || fallback}
-                        onChange={(event) =>
-                          setBrandColors((prev) => ({
-                            ...prev,
-                            [key]: event.target.value,
-                          }))
-                        }
-                      />
-                      <input
+                        className="ai-palette-notes"
                         type="text"
-                        maxLength={7}
-                        placeholder={fallback}
-                        value={brandColors[key] || ""}
+                        maxLength={400}
+                        aria-label={`${palette.name || `Palette ${index + 1}`} style notes`}
+                        placeholder="Optional style or tone note for this palette (e.g. Bold, energetic event feel)"
+                        value={palette.notes || ""}
                         onChange={(event) =>
-                          setBrandColors((prev) => ({
-                            ...prev,
-                            [key]: event.target.value,
-                          }))
+                          updatePalette(index, { notes: event.target.value })
                         }
                       />
                     </div>
-                  </label>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <label>

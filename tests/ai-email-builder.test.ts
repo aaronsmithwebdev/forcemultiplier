@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDefaultTemplateContent } from "@templatical/types";
+import { normalizeBrandPalettes } from "../lib/ai/config";
 import {
   applyAiDesignUpdate,
   normalizeAiTemplateContent,
@@ -454,4 +455,42 @@ test("listAiProviderModels parses live chat and image models for OpenRouter, Ope
     geminiModels.imageModels.map((m) => m.id),
     ["gemini-2.5-flash-image"],
   );
+});
+
+test("normalizeBrandPalettes handles multiple named palettes and legacy single-object format", () => {
+  const palettes = normalizeBrandPalettes([
+    {
+      name: "Bloody Long Walk",
+      primary: "#C8102E",
+      accent: "#111111",
+      background: "#ffffff",
+      text: "#222222",
+      notes: "High-energy event emails",
+    },
+    {
+      name: "Mito Foundation",
+      primary: "#256248",
+      accent: "not-a-hex",
+      background: "#f6f7f4",
+      text: "#1d3029",
+    },
+    {
+      name: "   ",
+      primary: "#000000",
+    },
+  ]);
+  assert.equal(palettes.length, 2);
+  assert.equal(palettes[0]!.id, "bloody-long-walk");
+  assert.equal(palettes[0]!.primary, "#c8102e");
+  assert.equal(palettes[0]!.notes, "High-energy event emails");
+  assert.equal(palettes[1]!.id, "mito-foundation");
+  assert.equal(palettes[1]!.accent, undefined);
+
+  const migrated = normalizeBrandPalettes({
+    primary: "#256248",
+    accent: "#d4a36a",
+  });
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0]!.id, "default");
+  assert.equal(migrated[0]!.primary, "#256248");
 });
