@@ -752,14 +752,16 @@ model AiProviderConfig {
 }
 
 model AiConversation {
-  id         String         @id @default(cuid())
-  campaignId String?        @unique
-  campaign   Campaign?      @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-  templateId String?        @unique
-  template   EmailTemplate? @relation(fields: [templateId], references: [id], onDelete: Cascade)
-  createdAt  DateTime       @default(now())
-  updatedAt  DateTime       @updatedAt
-  messages   AiMessage[]
+  id             String         @id @default(cuid())
+  campaignId     String?        @unique
+  campaign       Campaign?      @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  templateId     String?        @unique
+  template       EmailTemplate? @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  journeyEmailId String?        @unique
+  journeyEmail   JourneyEmail?  @relation(fields: [journeyEmailId], references: [id], onDelete: Cascade)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  messages       AiMessage[]
 
   @@schema("forcemultiplier")
 }
@@ -1235,8 +1237,9 @@ model JourneyEmail {
   preferenceCategoryId   String?
   preferenceExclusionIds String[]       @default([])
   footerId               String?
-  footer                 EmailFooter?   @relation(fields: [footerId], references: [id], onDelete: SetNull)
-  createdAt              DateTime       @default(now())
+  footer                 EmailFooter?    @relation(fields: [footerId], references: [id], onDelete: SetNull)
+  aiConversation         AiConversation?
+  createdAt              DateTime        @default(now())
   updatedAt              DateTime       @updatedAt
 
   @@unique([versionId, stepId])

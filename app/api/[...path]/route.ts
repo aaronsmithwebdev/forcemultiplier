@@ -1463,12 +1463,20 @@ async function handle(
     if (key === "ai/conversations") {
       const campaignId = params.get("campaignId")?.trim() || "";
       const templateId = params.get("templateId")?.trim() || "";
-      if (Boolean(campaignId) === Boolean(templateId)) {
-        throw new AppError("Provide either campaignId or templateId.", 400);
+      const journeyEmailId = params.get("journeyEmailId")?.trim() || "";
+      if (
+        [campaignId, templateId, journeyEmailId].filter(Boolean).length !== 1
+      ) {
+        throw new AppError(
+          "Provide exactly one of campaignId, templateId, or journeyEmailId.",
+          400,
+        );
       }
       const scope: AiScope = campaignId
         ? { kind: "campaign", id: campaignId }
-        : { kind: "template", id: templateId };
+        : journeyEmailId
+          ? { kind: "journey_email", id: journeyEmailId }
+          : { kind: "template", id: templateId };
       if (method === "GET") {
         return json({ messages: await getAiConversationHistory(scope) });
       }
@@ -1491,6 +1499,7 @@ async function handle(
         .object({
           campaignId: z.string().min(1).max(64).optional(),
           templateId: z.string().min(1).max(64).optional(),
+          journeyEmailId: z.string().min(1).max(64).optional(),
           prompt: z.string().trim().min(3).max(4000),
           alt: z.string().trim().max(240).optional(),
           aspectRatio: z.enum(["16:9", "21:9", "4:3", "1:1"]).default("16:9"),
@@ -1504,13 +1513,21 @@ async function handle(
             .optional(),
           paletteId: z.string().trim().max(64).optional(),
         })
-        .refine((v) => Boolean(v.campaignId) !== Boolean(v.templateId), {
-          message: "Provide either campaignId or templateId.",
-        })
+        .refine(
+          (v) =>
+            [v.campaignId, v.templateId, v.journeyEmailId].filter(Boolean)
+              .length === 1,
+          {
+            message:
+              "Provide exactly one of campaignId, templateId, or journeyEmailId.",
+          },
+        )
         .parse(await body(request));
       const scope: AiScope = data.campaignId
         ? { kind: "campaign", id: data.campaignId }
-        : { kind: "template", id: data.templateId! };
+        : data.journeyEmailId
+          ? { kind: "journey_email", id: data.journeyEmailId }
+          : { kind: "template", id: data.templateId! };
       return json(
         await generateStandaloneBanner({
           scope,

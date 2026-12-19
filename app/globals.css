@@ -6018,6 +6018,9 @@ a.results-link-url:hover {
 }
 .journey-email-cta {
   margin: 10px 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .journey-email-cta .button {
   width: 100%;
@@ -6054,7 +6057,8 @@ a.results-link-url:hover {
   gap: 8px;
   margin-top: 6px;
 }
-.journey-inline-action input {
+.journey-inline-action input,
+.journey-inline-action select {
   margin-top: 0 !important;
   flex: 1;
 }
@@ -6186,14 +6190,6 @@ a.results-link-url:hover {
 }
 .journey-email-settings-bar label {
   margin: 0;
-}
-.journey-email-footer-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
 }
 .journey-template-select {
   display: inline-flex;

@@ -444,6 +444,7 @@ export function JourneyBuilder({
 
   // Quick email metadata editor for selected send_email step
   const [emailMeta, setEmailMeta] = useState<JourneyEmailMeta | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [testRecipient, setTestRecipient] = useState(userEmail);
 
   // Enrollments & Results state
@@ -534,6 +535,7 @@ export function JourneyBuilder({
     selectedId !== "__trigger__" ? (stepMap.get(selectedId) ?? null) : null;
 
   useEffect(() => {
+    setSelectedTemplateId("");
     if (selectedStep?.type === "send_email") {
       setEmailMeta(emailsByStep.get(selectedStep.id) ?? null);
     } else {
@@ -649,7 +651,7 @@ export function JourneyBuilder({
     }
   }
 
-  async function openEmailEditor(stepId: string) {
+  async function openEmailEditor(stepId: string, openAi = false) {
     let targetEmailId = emailsByStep.get(stepId)?.id;
     if (dirty || !targetEmailId) {
       const saved = await saveDraft(true);
@@ -658,7 +660,49 @@ export function JourneyBuilder({
       )?.id;
     }
     if (targetEmailId) {
-      router.push(`/journeys/${id}/emails/${targetEmailId}`);
+      router.push(
+        `/journeys/${id}/emails/${targetEmailId}${openAi ? "?ai=1" : ""}`,
+      );
+    }
+  }
+
+  async function applyTemplateToStep(
+    stepId: string,
+    templateId: string,
+    andOpen = false,
+  ) {
+    if (!templateId || !isDraft) return;
+    setBusy("apply_template");
+    setNotice(null);
+    try {
+      let targetEmailId = emailsByStep.get(stepId)?.id;
+      if (dirty || !targetEmailId) {
+        const saved = await saveDraft(true);
+        targetEmailId = saved?.selectedVersion?.emails.find(
+          (e) => e.stepId === stepId,
+        )?.id;
+      }
+      if (!targetEmailId) return;
+      await api(
+        `journeys/${id}/emails/${targetEmailId}/apply-template`,
+        "POST",
+        { templateId },
+      );
+      const templateName =
+        options?.templates.find((t) => t.id === templateId)?.name || "Template";
+      setSelectedTemplateId("");
+      if (andOpen) {
+        router.push(`/journeys/${id}/emails/${targetEmailId}`);
+      } else {
+        setNotice({
+          kind: "ok",
+          text: `Loaded "${templateName}" into this email step.`,
+        });
+      }
+    } catch (e) {
+      setNotice({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy("");
     }
   }
 
@@ -1851,7 +1895,54 @@ export function JourneyBuilder({
                       >
                         <Edit3 size={15} /> Design email in editor
                       </Button>
+                      {isDraft && (
+                        <Button
+                          onClick={() =>
+                            void openEmailEditor(selectedStep.id, true)
+                          }
+                        >
+                          <Sparkles size={15} /> Build with AI Assistant
+                        </Button>
+                      )}
                     </div>
+
+                    {isDraft && (options?.templates?.length ?? 0) > 0 && (
+                      <label>
+                        Start from existing template
+                        <div className="journey-inline-action">
+                          <select
+                            value={selectedTemplateId}
+                            disabled={Boolean(busy)}
+                            onChange={(e) =>
+                              setSelectedTemplateId(e.target.value)
+                            }
+                          >
+                            <option value="">Choose a saved template...</option>
+                            {(options?.templates ?? []).map((tpl) => (
+                              <option key={tpl.id} value={tpl.id}>
+                                {tpl.name}
+                              </option>
+                            ))}
+                          </select>
+                          <Button
+                            disabled={!selectedTemplateId || Boolean(busy)}
+                            onClick={() =>
+                              void applyTemplateToStep(
+                                selectedStep.id,
+                                selectedTemplateId,
+                                false,
+                              )
+                            }
+                          >
+                            Apply
+                          </Button>
+                        </div>
+                        <small>
+                          Replaces this email&apos;s design with the selected
+                          template.
+                        </small>
+                      </label>
+                    )}
 
                     {emailMeta ? (
                       <>

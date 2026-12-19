@@ -35,7 +35,9 @@ import {
 } from "./providers";
 
 export type AiScope =
-  { kind: "campaign"; id: string } | { kind: "template"; id: string };
+  | { kind: "campaign"; id: string }
+  | { kind: "template"; id: string }
+  | { kind: "journey_email"; id: string };
 
 export type AttachedImageItem = {
   url: string;
@@ -124,9 +126,9 @@ function serializeMessage(row: {
 }
 
 function conversationWhere(scope: AiScope) {
-  return scope.kind === "campaign"
-    ? { campaignId: scope.id }
-    : { templateId: scope.id };
+  if (scope.kind === "campaign") return { campaignId: scope.id };
+  if (scope.kind === "journey_email") return { journeyEmailId: scope.id };
+  return { templateId: scope.id };
 }
 
 async function getOrCreateConversation(scope: AiScope) {
@@ -178,7 +180,7 @@ export async function revertAiMessage(messageId: string, userId: string) {
       id: true,
       beforeContent: true,
       conversation: {
-        select: { campaignId: true, templateId: true },
+        select: { campaignId: true, templateId: true, journeyEmailId: true },
       },
     },
   });
@@ -199,6 +201,18 @@ export async function revertAiMessage(messageId: string, userId: string) {
       automatic: false,
       label: "Reverted AI edit",
     });
+  } else if (msg.conversation.journeyEmailId) {
+    const row = await db.journeyEmail.findUnique({
+      where: { id: msg.conversation.journeyEmailId },
+      include: { version: { select: { status: true } } },
+    });
+    if (!row || row.version.status !== "draft") {
+      throw new AppError("Only draft journey emails can be reverted.", 409);
+    }
+    await db.journeyEmail.update({
+      where: { id: row.id },
+      data: { content: content as unknown as Prisma.InputJsonValue },
+    });
   }
   return { content };
 }
@@ -218,7 +232,7 @@ function formatPaletteDescription(palette: BrandPalette) {
 }
 
 function buildSystemPrompt(input: {
-  scopeKind: "campaign" | "template";
+  scopeKind: "campaign" | "template" | "journey_email";
   name: string;
   hasAttachedFooter: boolean;
   brand: {
@@ -314,7 +328,9 @@ ${JSON.stringify(input.currentContent)}
 \`\`\``;
 }
 
-function buildTools(scopeKind: "campaign" | "template"): AiToolDefinition[] {
+function buildTools(
+  scopeKind: "campaign" | "template" | "journey_email",
+): AiToolDefinition[] {
   const borderSideSchema = {
     type: "object",
     properties: {
@@ -500,7 +516,7 @@ function buildTools(scopeKind: "campaign" | "template"): AiToolDefinition[] {
     },
   ];
 
-  if (scopeKind === "campaign") {
+  if (scopeKind === "campaign" || scopeKind === "journey_email") {
     tools.push({
       name: "suggest_campaign_metadata",
       description:
@@ -566,6 +582,25 @@ export async function runAiChatTurn(
     targetName = campaign.name;
     footerContent =
       (campaign.footer?.content as unknown as TemplateContent | null) ?? null;
+  } else if (input.scope.kind === "journey_email") {
+    const journeyEmail = await db.journeyEmail.findUnique({
+      where: { id: input.scope.id },
+      include: {
+        version: { select: { status: true } },
+        footer: { select: { content: true } },
+      },
+    });
+    if (!journeyEmail) throw new AppError("Journey email not found.", 404);
+    if (journeyEmail.version.status !== "draft") {
+      throw new AppError(
+        "Create a new draft version of the journey to edit this email with AI.",
+        409,
+      );
+    }
+    targetName = journeyEmail.name;
+    footerContent =
+      (journeyEmail.footer?.content as unknown as TemplateContent | null) ??
+      null;
   } else {
     const template = await getTemplate(input.scope.id);
     targetName = template.name;
@@ -928,6 +963,13 @@ export async function runAiChatTurn(
             input.userId,
             { automatic: false, label },
           );
+        } else if (input.scope.kind === "journey_email") {
+          await db.journeyEmail.update({
+            where: { id: input.scope.id },
+            data: {
+              content: workingContent as unknown as Prisma.InputJsonValue,
+            },
+          });
         } else {
           await saveTemplate(
             input.scope.id,

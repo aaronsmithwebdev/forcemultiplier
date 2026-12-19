@@ -13,6 +13,7 @@ const chatBodySchema = z
   .object({
     campaignId: z.string().min(1).max(64).optional(),
     templateId: z.string().min(1).max(64).optional(),
+    journeyEmailId: z.string().min(1).max(64).optional(),
     message: z
       .string()
       .trim()
@@ -37,9 +38,15 @@ const chatBodySchema = z
       .optional(),
     paletteId: z.string().trim().max(64).optional(),
   })
-  .refine((data) => Boolean(data.campaignId) !== Boolean(data.templateId), {
-    message: "Provide either campaignId or templateId.",
-  });
+  .refine(
+    (data) =>
+      [data.campaignId, data.templateId, data.journeyEmailId].filter(Boolean)
+        .length === 1,
+    {
+      message:
+        "Provide exactly one of campaignId, templateId, or journeyEmailId.",
+    },
+  );
 
 export async function POST(request: NextRequest) {
   try {
@@ -61,7 +68,9 @@ export async function POST(request: NextRequest) {
     const data = parsed.data;
     const scope: AiScope = data.campaignId
       ? { kind: "campaign", id: data.campaignId }
-      : { kind: "template", id: data.templateId! };
+      : data.journeyEmailId
+        ? { kind: "journey_email", id: data.journeyEmailId }
+        : { kind: "template", id: data.templateId! };
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({

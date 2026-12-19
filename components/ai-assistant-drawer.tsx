@@ -95,7 +95,10 @@ export function AiAssistantDrawer({
   onApplyContent,
   onApplyMetadata,
 }: {
-  scope: { kind: "campaign"; id: string } | { kind: "template"; id: string };
+  scope:
+    | { kind: "campaign"; id: string }
+    | { kind: "template"; id: string }
+    | { kind: "journey_email"; id: string };
   open: boolean;
   onClose: () => void;
   getCurrentContent: () => TemplateContent | null;
@@ -135,7 +138,15 @@ export function AiAssistantDrawer({
   const queryParam =
     scope.kind === "campaign"
       ? `campaignId=${encodeURIComponent(scope.id)}`
-      : `templateId=${encodeURIComponent(scope.id)}`;
+      : scope.kind === "journey_email"
+        ? `journeyEmailId=${encodeURIComponent(scope.id)}`
+        : `templateId=${encodeURIComponent(scope.id)}`;
+  const scopeBodyField =
+    scope.kind === "campaign"
+      ? { campaignId: scope.id }
+      : scope.kind === "journey_email"
+        ? { journeyEmailId: scope.id }
+        : { templateId: scope.id };
 
   useEffect(() => {
     if (!open) return;
@@ -319,9 +330,7 @@ export function AiAssistantDrawer({
         signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(scope.kind === "campaign"
-            ? { campaignId: scope.id }
-            : { templateId: scope.id }),
+          ...scopeBodyField,
           message: trimmed,
           currentContent,
           ...(attachmentsToSend.length
@@ -419,9 +428,7 @@ export function AiAssistantDrawer({
     try {
       const res: { banner: GeneratedBannerItem; message: ClientAiMessage } =
         await api("ai/banners", "POST", {
-          ...(scope.kind === "campaign"
-            ? { campaignId: scope.id }
-            : { templateId: scope.id }),
+          ...scopeBodyField,
           prompt: trimmed,
           aspectRatio: bannerRatio,
           ...(refAttachments.length

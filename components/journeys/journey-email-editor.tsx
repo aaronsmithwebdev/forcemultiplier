@@ -1,13 +1,14 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Eye, FileText, Save, Send } from "lucide-react";
+import { ArrowLeft, Eye, FileText, Save, Send, Sparkles } from "lucide-react";
 import { init, type TemplaticalEditor } from "@templatical/editor";
 import type { MergeTag, TemplateContent } from "@templatical/types";
 import "@templatical/editor/style.css";
 import { api, Button, Loading, Notice } from "../common";
 import { templateMediaProvider } from "../template-media";
 import { FooterPicker, type FooterOption } from "../footer-picker";
+import { FooterPreview } from "../footer-preview";
 import { footerLayout } from "@/lib/email-layout";
 import { EditorUndoStack } from "@/lib/editor-history";
 import {
@@ -22,6 +23,7 @@ import {
   MergeTagPickerModal,
   useMergeTagPicker,
 } from "../merge-tag-picker";
+import { AiAssistantDrawer } from "../ai-assistant-drawer";
 
 type JourneyEmailDetail = {
   id: string;
@@ -64,13 +66,17 @@ export function JourneyEmailEditor({
   const [footers, setFooters] = useState<FooterOption[]>([]);
   const [templates, setTemplates] = useState<TemplateOption[]>([]);
   const [footerId, setFooterId] = useState<string | null>(null);
+  const [changingFooter, setChangingFooter] = useState(false);
   const [footerRevision, setFooterRevision] = useState(0);
   const [designContent, setDesignContent] = useState<TemplateContent | null>(
     null,
   );
   const [previewHtml, setPreviewHtml] = useState("");
+  const [previewError, setPreviewError] = useState("");
+  const [modalPreviewHtml, setModalPreviewHtml] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [testTo, setTestTo] = useState(userEmail);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -87,6 +93,13 @@ export function JourneyEmailEditor({
     requestTag: requestMergeTag,
     close: closeMergeTagPicker,
   } = useMergeTagPicker();
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("ai") === "1") {
+      setAiOpen(true);
+    }
+  }, []);
 
   useEffect(() => {
     if (!container.current) return;
@@ -210,6 +223,27 @@ export function JourneyEmailEditor({
 
   const isDraft = detail?.version.status === "draft";
 
+  useEffect(() => {
+    if (!designContent || loading || changingFooter) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setPreviewError("");
+      void api(`journeys/${journeyId}/emails/${emailId}/preview`, "POST", {
+        content: designContent,
+      })
+        .then(({ html }) => {
+          if (!cancelled) setPreviewHtml(html);
+        })
+        .catch((cause) => {
+          if (!cancelled) setPreviewError((cause as Error).message);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [journeyId, emailId, designContent, footerId, loading, changingFooter]);
+
   async function saveAll() {
     if (!isDraft) return;
     setSaving(true);
@@ -234,7 +268,8 @@ export function JourneyEmailEditor({
   }
 
   async function handleFooterChange(nextFooterId: string | null) {
-    if (!isDraft) return;
+    if (!isDraft || nextFooterId === footerId) return;
+    setChangingFooter(true);
     setError("");
     try {
       const content = editorRef.current?.getContent() ?? designContent;
@@ -246,6 +281,8 @@ export function JourneyEmailEditor({
       setFooterRevision((r) => r + 1);
     } catch (cause) {
       setError((cause as Error).message);
+    } finally {
+      setChangingFooter(false);
     }
   }
 
@@ -281,10 +318,30 @@ export function JourneyEmailEditor({
         "POST",
         { content },
       );
-      setPreviewHtml(res.html);
+      setModalPreviewHtml(res.html);
     } catch (cause) {
       setError((cause as Error).message);
     }
+  }
+
+  async function handleAiApplyContent(nextContent: TemplateContent) {
+    if (!editorRef.current) return;
+    editorRef.current.setContent(nextContent);
+    historyRef.current.record(nextContent);
+    setDesignContent(nextContent);
+    setError("");
+  }
+
+  async function handleAiApplyMetadata(metadata: {
+    subject?: string;
+    preheader?: string;
+  }) {
+    if (saveSerializerRef.current) {
+      await saveSerializerRef.current.flush(editorRef.current);
+    }
+    await api(`journeys/${journeyId}/emails/${emailId}`, "PATCH", metadata);
+    if (metadata.subject !== undefined) setSubject(metadata.subject);
+    if (metadata.preheader !== undefined) setPreheader(metadata.preheader);
   }
 
   async function handleTestSend() {
@@ -303,7 +360,7 @@ export function JourneyEmailEditor({
   }
 
   return (
-    <div className="journey-email-editor-page">
+    <div className="campaign-editor-page journey-email-editor-page">
       <div className="journey-topbar">
         <div className="journey-topbar-left">
           <Link href={`/journeys/${journeyId}`} className="journey-back-link">
@@ -343,6 +400,16 @@ export function JourneyEmailEditor({
           <Button onClick={() => void handlePreview()}>
             <Eye size={15} /> Preview
           </Button>
+          {isDraft && (
+            <Button
+              variant={aiOpen ? "secondary" : ""}
+              className="ai-toolbar-toggle"
+              onClick={() => setAiOpen((prev) => !prev)}
+            >
+              <Sparkles size={15} />{" "}
+              {aiOpen ? "Hide AI Assistant" : "AI Assistant"}
+            </Button>
+          )}
           {isDraft && (
             <Button
               variant="primary"
@@ -412,23 +479,99 @@ export function JourneyEmailEditor({
         </div>
       </div>
 
-      <div className="journey-email-footer-row">
-        <FooterPicker
-          footers={footers}
-          value={footerId}
-          disabled={!isDraft}
-          onChange={(id) => void handleFooterChange(id)}
-        />
-        <MergeTagHelp />
+      <MergeTagHelp />
+
+      {!loading &&
+        isDraft &&
+        !aiOpen &&
+        designContent &&
+        designContent.blocks.length === 0 && (
+          <div className="ai-empty-banner">
+            <div>
+              <Sparkles size={16} />
+              <span>
+                <strong>Build faster with AI:</strong> describe your email or
+                generate a custom banner image right from here.
+              </span>
+            </div>
+            <Button
+              className="ai-toolbar-toggle"
+              onClick={() => setAiOpen(true)}
+            >
+              <Sparkles size={15} /> Open AI Assistant
+            </Button>
+          </div>
+        )}
+
+      <div className={`template-editor-workspace ${aiOpen ? "ai-open" : ""}`}>
+        <div className="template-editor-frame">
+          {loading && <Loading />}
+          <div className="templatical-container" ref={container} />
+        </div>
+        {isDraft && (
+          <AiAssistantDrawer
+            scope={{ kind: "journey_email", id: emailId }}
+            open={aiOpen}
+            onClose={() => setAiOpen(false)}
+            getCurrentContent={() =>
+              editorRef.current?.getContent() ?? designContent
+            }
+            onApplyContent={(next) => void handleAiApplyContent(next)}
+            onApplyMetadata={handleAiApplyMetadata}
+          />
+        )}
       </div>
 
-      {loading && <Loading />}
-      <div className="editor-canvas" ref={container} />
+      {designContent && (
+        <section className="card campaign-footer-picker">
+          <div className="section-toolbar">
+            <div>
+              <h2>Email footer</h2>
+              <p>
+                Choose a finishing touch. See it connected to your design below.
+              </p>
+            </div>
+            <Link href="/footers" target="_blank" rel="noopener noreferrer">
+              Manage footers ↗
+            </Link>
+          </div>
+          <fieldset className="campaign-footer-field">
+            <legend>Choose an email footer</legend>
+            <FooterPicker
+              footers={footers}
+              value={footerId}
+              disabled={!isDraft || saving || loading || changingFooter}
+              onChange={(nextId) => void handleFooterChange(nextId)}
+            />
+            {changingFooter && <p role="status">Saving footer…</p>}
+          </fieldset>
+          <div className="campaign-connected-preview">
+            <div className="campaign-preview-heading">
+              <strong>Email preview</strong>
+              <span>
+                {footerId
+                  ? footers.find((footer) => footer.id === footerId)?.name
+                  : "No footer"}
+              </span>
+            </div>
+            <Notice message={previewError} />
+            {previewHtml ? (
+              <FooterPreview
+                html={previewHtml}
+                title="Email design with selected footer"
+                className="campaign-email-preview"
+              />
+            ) : (
+              <p role="status">Rendering your email…</p>
+            )}
+          </div>
+        </section>
+      )}
 
-      {previewHtml && (
+      {modalPreviewHtml && (
         <div
           className="modal-backdrop"
-          onClick={() => setPreviewHtml("")}
+          onClick={() => setModalPreviewHtml("")}
           role="dialog"
           aria-modal="true"
         >
@@ -438,12 +581,12 @@ export function JourneyEmailEditor({
           >
             <div className="journey-inspector-head">
               <h2>Rendered email preview</h2>
-              <Button onClick={() => setPreviewHtml("")}>Close</Button>
+              <Button onClick={() => setModalPreviewHtml("")}>Close</Button>
             </div>
             <iframe
               title="Email preview"
               sandbox=""
-              srcDoc={previewHtml}
+              srcDoc={modalPreviewHtml}
               className="journey-preview-frame"
             />
           </div>

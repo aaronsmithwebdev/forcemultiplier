@@ -44,33 +44,8 @@ async function currentOrgId() {
   return sf.externalId ?? "local";
 }
 
-function starterEmailContent(title: string): TemplateContent {
-  const base = createDefaultTemplateContent();
-  return {
-    ...base,
-    blocks: [
-      {
-        id: `heading_${Math.random().toString(36).slice(2, 8)}`,
-        type: "heading",
-        level: 1,
-        content: title || "Hello {{contact.FirstName|there}}",
-        styles: {
-          padding: { top: 24, right: 24, bottom: 8, left: 24 },
-          textAlign: "left",
-        },
-      },
-      {
-        id: `text_${Math.random().toString(36).slice(2, 8)}`,
-        type: "text",
-        content:
-          "<p>Hi {{contact.FirstName|there}},</p><p>Write your journey email content here. Personalise with merge tags and preview before publishing.</p>",
-        styles: {
-          padding: { top: 8, right: 24, bottom: 24, left: 24 },
-          textAlign: "left",
-        },
-      },
-    ],
-  } as unknown as TemplateContent;
+function starterEmailContent(): TemplateContent {
+  return createDefaultTemplateContent();
 }
 
 export async function listJourneys(search = "", status = "all") {
@@ -271,9 +246,7 @@ export async function createJourney(input: {
           fromEmail: DEFAULT_FROM_EMAIL,
           replyToEmail: DEFAULT_FROM_EMAIL,
           footerId: defaultFooter?.id ?? null,
-          content: starterEmailContent(
-            emailSpec.name,
-          ) as unknown as Prisma.InputJsonValue,
+          content: starterEmailContent() as unknown as Prisma.InputJsonValue,
         },
       });
     }
@@ -677,9 +650,8 @@ export async function saveJourneyDraft(journeyId: string, rawPatch: unknown) {
               fromEmail: DEFAULT_FROM_EMAIL,
               replyToEmail: DEFAULT_FROM_EMAIL,
               footerId: defaultFooter?.id ?? null,
-              content: starterEmailContent(
-                step.label,
-              ) as unknown as Prisma.InputJsonValue,
+              content:
+                starterEmailContent() as unknown as Prisma.InputJsonValue,
             },
           });
         } else {
