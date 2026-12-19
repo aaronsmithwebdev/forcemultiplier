@@ -12,11 +12,13 @@ import {
   Settings,
   Database,
   Mail,
+  GitBranch,
 } from "lucide-react";
 import { api } from "./common";
 const primaryLinks = [
   ["/audiences", "Audiences", UsersRound],
   ["/campaigns", "Campaigns", Send],
+  ["/journeys", "Journeys", GitBranch],
 ] as const;
 
 type NavGroup = {

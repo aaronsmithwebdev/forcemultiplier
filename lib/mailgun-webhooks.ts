@@ -11,6 +11,7 @@ import {
   recomputeRecipientEngagement,
   safeRedirectUrl,
 } from "./campaign-tracking";
+import { handleJourneyMailgunWebhookEvent } from "./journeys/tracking";
 
 const MAX_AGE_SECONDS = 5 * 60;
 const UNSUBSCRIBE_ATTRIBUTION_WINDOW_MS = 30 * 86_400_000;
@@ -296,7 +297,30 @@ export async function receiveMailgunWebhook(
   const occurredAt = parseTimestamp(data.timestamp, now);
   const recordedAt = new Date(now);
   const messageId = cleanMessageId(data?.message?.headers?.["message-id"]);
-  const match = await resolveCampaignRecipient(data, email);
+  const userVars =
+    data?.["user-variables"] && typeof data["user-variables"] === "object"
+      ? (data["user-variables"] as Record<string, unknown>)
+      : {};
+  const journeyDeliveryId =
+    typeof userVars.journey_delivery_id === "string" &&
+    userVars.journey_delivery_id.trim()
+      ? userVars.journey_delivery_id.trim()
+      : null;
+  const match = journeyDeliveryId
+    ? null
+    : await resolveCampaignRecipient(data, email);
+  const journeyMatch =
+    journeyDeliveryId || !match
+      ? await handleJourneyMailgunWebhookEvent({
+          deliveryId: journeyDeliveryId,
+          messageId,
+          email,
+          type,
+          eventId,
+          data,
+          occurredAt,
+        })
+      : null;
 
   if (type === "unsubscribed") {
     if (!email) throw new AppError("Invalid Mailgun unsubscribe event.", 400);
@@ -308,10 +332,10 @@ export async function receiveMailgunWebhook(
       occurredAt,
       recordedAt,
       campaignId: match?.send.campaignId,
-      subject: match?.send.subject,
+      subject: match?.send.subject ?? journeyMatch?.delivery.subject,
       providerMessageId: messageId,
     });
-    if (suppressed) {
+    if (suppressed && !journeyMatch) {
       await attributeCampaignUnsubscribe(email, occurredAt, match?.send.id);
     }
     return { received: true, suppressed, type };
@@ -344,11 +368,16 @@ export async function receiveMailgunWebhook(
         occurredAt,
         recordedAt,
         campaignId: match?.send.campaignId,
-        subject: match?.send.subject,
+        subject: match?.send.subject ?? journeyMatch?.delivery.subject,
         providerMessageId: messageId,
       });
     }
-    return { received: true, matched: Boolean(match), suppressed, type };
+    return {
+      received: true,
+      matched: Boolean(match || journeyMatch),
+      suppressed,
+      type,
+    };
   }
 
   if (type === "failed") {
@@ -438,12 +467,21 @@ export async function receiveMailgunWebhook(
           occurredAt,
           recordedAt,
           campaignId: match?.send.campaignId,
-          subject: match?.send.subject,
+          subject: match?.send.subject ?? journeyMatch?.delivery.subject,
           providerMessageId: messageId,
         });
       }
     }
-    return { received: true, matched: Boolean(match), suppressed, type };
+    return {
+      received: true,
+      matched: Boolean(match || journeyMatch),
+      suppressed,
+      type,
+    };
+  }
+
+  if (journeyMatch?.handled) {
+    return { received: true, matched: true, type };
   }
 
   if (!match) return { received: true, matched: false };

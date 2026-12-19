@@ -24,6 +24,7 @@ test("sidebar keeps every destination for admins and opens the active section", 
   for (const href of [
     "/audiences",
     "/campaigns",
+    "/journeys",
     "/contacts",
     "/events",
     "/lists",
@@ -60,6 +61,7 @@ test("sidebar keeps every destination for admins and opens the active section", 
 test("sidebar hides admin-only destinations from members", () => {
   const html = navigationAt("/audiences", "member");
   assert.ok(html.includes('href="/audiences"'));
+  assert.ok(html.includes('href="/journeys"'));
   assert.ok(html.includes('href="/contacts"'));
   assert.ok(html.includes('href="/account"'));
   assert.ok(!html.includes('href="/users"'));

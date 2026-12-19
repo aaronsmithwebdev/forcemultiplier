@@ -242,6 +242,34 @@ import {
   revertAiMessage,
   type AiScope,
 } from "@/lib/ai/chat";
+import { runJourneysCronStep } from "@/lib/journeys/engine";
+import {
+  advanceTestEnrollmentNow,
+  applyTemplateToJourneyEmail,
+  createJourney,
+  deleteJourney,
+  ensureDraftVersion,
+  enrollManualOrTest,
+  exitEnrollmentManually,
+  getJourney,
+  getJourneyEmail,
+  getJourneyEnrollmentDetail,
+  getJourneyResults,
+  journeyBuilderOptions,
+  listJourneyEnrollments,
+  listJourneys,
+  publishJourney,
+  saveJourneyDraft,
+  saveJourneyEmail,
+  sendJourneyEmailTest,
+  setJourneyStatus,
+  updateJourneySettings,
+  validateVersionEmailsAndGraph,
+} from "@/lib/journeys/service";
+import {
+  REENTRY_POLICIES,
+  type JourneyBlueprintId,
+} from "@/lib/journeys/schema";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -399,6 +427,15 @@ async function handle(
       )
         throw new AppError("Cron authorization failed.", 401);
       return json(await runFunraisinSyncStep());
+    }
+    if (key === "cron/journeys" && method === "GET") {
+      const secret = process.env.CRON_SECRET;
+      if (
+        !secret ||
+        request.headers.get("authorization") !== `Bearer ${secret}`
+      )
+        throw new AppError("Cron authorization failed.", 401);
+      return json(await runJourneysCronStep());
     }
     if (
       p[0] === "integrations" &&
@@ -2206,6 +2243,204 @@ async function handle(
             `/v3/contacts?lists=${id}&limit=50&include=custom_fields,list_memberships&status=all`,
         ),
       );
+    }
+    if (key === "journeys/options" && method === "GET") {
+      return json(await journeyBuilderOptions());
+    }
+    if (key === "journeys" && method === "GET") {
+      return json(
+        await listJourneys(
+          params.get("q") || "",
+          params.get("status") || "all",
+        ),
+      );
+    }
+    if (key === "journeys" && method === "POST") {
+      const data = z
+        .object({
+          name: z.string().trim().min(1).max(120),
+          description: z.string().max(500).optional(),
+          blueprintId: z
+            .enum(["blank", "welcome", "event_coaching", "donor_thank_you"])
+            .optional(),
+        })
+        .parse(await body(request));
+      return json(
+        await createJourney({
+          name: data.name,
+          description: data.description,
+          blueprintId: data.blueprintId as JourneyBlueprintId | undefined,
+          createdBy: user.id,
+        }),
+        201,
+      );
+    }
+    if (p[0] === "journeys" && p[1]) {
+      const id = z
+        .string()
+        .regex(/^[a-z0-9]{10,40}$/i, "Invalid journey ID.")
+        .parse(p[1]);
+      if (p.length === 2 && method === "GET") {
+        return json(await getJourney(id, params.get("versionId") || undefined));
+      }
+      if (p.length === 2 && method === "PATCH") {
+        const data = z
+          .object({
+            name: z.string().trim().min(1).max(120).optional(),
+            description: z.string().max(500).optional(),
+            reentryPolicy: z.enum(REENTRY_POLICIES).optional(),
+            reentryCooldownDays: z
+              .number()
+              .int()
+              .min(1)
+              .max(3650)
+              .nullable()
+              .optional(),
+          })
+          .parse(await body(request));
+        return json(await updateJourneySettings(id, data));
+      }
+      if (p.length === 2 && method === "DELETE") {
+        return json(await deleteJourney(id));
+      }
+      if (p[2] === "draft" && p.length === 3 && method === "POST") {
+        await ensureDraftVersion(id);
+        return json(await getJourney(id));
+      }
+      if (p[2] === "draft" && p.length === 3 && method === "PUT") {
+        return json(await saveJourneyDraft(id, await body(request, 500_000)));
+      }
+      if (p[2] === "validate" && p.length === 3 && method === "POST") {
+        const current = await getJourney(id);
+        const versionId = current.draftVersionId ?? current.activeVersionId;
+        if (!versionId) throw new AppError("Journey has no version.", 404);
+        return json({
+          issues: await validateVersionEmailsAndGraph(versionId, {
+            checkMailgunDomains: true,
+          }),
+        });
+      }
+      if (p[2] === "publish" && p.length === 3 && method === "POST") {
+        return json(await publishJourney(id, user.id));
+      }
+      if (p[2] === "status" && p.length === 3 && method === "POST") {
+        const data = z
+          .object({
+            action: z.enum(["pause", "resume", "drain", "stop", "archive"]),
+          })
+          .parse(await body(request));
+        return json(await setJourneyStatus(id, data.action));
+      }
+      if (p[2] === "results" && p.length === 3 && method === "GET") {
+        return json(
+          await getJourneyResults(id, params.get("versionId") || undefined),
+        );
+      }
+      if (p[2] === "enrollments" && p.length === 3 && method === "GET") {
+        return json(
+          await listJourneyEnrollments(id, {
+            status: params.get("status") || "all",
+            search: params.get("q") || "",
+            includeTest: params.get("includeTest") === "1",
+            page: Number(params.get("page") || "1") || 1,
+          }),
+        );
+      }
+      if (p[2] === "enroll" && p.length === 3 && method === "POST") {
+        const data = z
+          .object({
+            email: z.email().max(254),
+            isTest: z.boolean().default(false),
+            versionId: z.string().max(64).optional(),
+          })
+          .parse(await body(request));
+        return json(
+          await enrollManualOrTest({
+            journeyId: id,
+            email: data.email,
+            isTest: data.isTest,
+            versionId: data.versionId,
+          }),
+          201,
+        );
+      }
+      if (p[2] === "enrollments" && p[3]) {
+        const enrollmentId = z
+          .string()
+          .regex(/^[a-z0-9]{10,40}$/i, "Invalid enrollment ID.")
+          .parse(p[3]);
+        if (p.length === 4 && method === "GET") {
+          return json(await getJourneyEnrollmentDetail(id, enrollmentId));
+        }
+        if (p[4] === "exit" && p.length === 5 && method === "POST") {
+          return json(await exitEnrollmentManually(id, enrollmentId));
+        }
+        if (p[4] === "advance" && p.length === 5 && method === "POST") {
+          return json(await advanceTestEnrollmentNow(id, enrollmentId));
+        }
+      }
+      if (p[2] === "emails" && p[3]) {
+        const emailId = z
+          .string()
+          .regex(/^[a-z0-9]{10,40}$/i, "Invalid email ID.")
+          .parse(p[3]);
+        if (p.length === 4 && method === "GET") {
+          return json(await getJourneyEmail(id, emailId));
+        }
+        if (p.length === 4 && method === "PATCH") {
+          const data = z
+            .object({
+              name: z.string().max(120).optional(),
+              content: z.record(z.string(), z.unknown()).optional(),
+              subject: z.string().max(200).optional(),
+              preheader: z.string().max(250).optional(),
+              fromName: z.string().max(120).optional(),
+              fromEmail: z.string().max(254).optional(),
+              replyToEmail: z.string().max(254).optional(),
+              serviceNotice: z.boolean().optional(),
+              preferenceCategoryId: z.string().max(64).nullable().optional(),
+              preferenceExclusionIds: z
+                .array(z.string().max(64))
+                .max(20)
+                .optional(),
+              footerId: z.string().max(64).nullable().optional(),
+            })
+            .parse(await body(request, 2_000_000));
+          return json(
+            await saveJourneyEmail(id, emailId, {
+              ...data,
+              content: data.content as unknown as TemplateContent | undefined,
+            }),
+          );
+        }
+        if (p[4] === "preview" && p.length === 5 && method === "POST") {
+          const data = z
+            .object({ content: z.record(z.string(), z.unknown()) })
+            .parse(await body(request, 2_000_000));
+          const email = await getJourneyEmail(id, emailId);
+          return json({
+            html: await renderCampaignHtml(
+              data.content as unknown as TemplateContent,
+              (email.footer?.content ??
+                null) as unknown as TemplateContent | null,
+            ),
+          });
+        }
+        if (p[4] === "test-send" && p.length === 5 && method === "POST") {
+          const data = z
+            .object({ recipient: z.email().max(254) })
+            .parse(await body(request));
+          return json(await sendJourneyEmailTest(id, emailId, data.recipient));
+        }
+        if (p[4] === "apply-template" && p.length === 5 && method === "POST") {
+          const data = z
+            .object({ templateId: z.string().min(1).max(64) })
+            .parse(await body(request));
+          return json(
+            await applyTemplateToJourneyEmail(id, emailId, data.templateId),
+          );
+        }
+      }
     }
     throw new AppError("Route not found.", 404);
   } catch (error) {
