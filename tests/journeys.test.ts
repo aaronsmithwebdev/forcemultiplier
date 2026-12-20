@@ -304,3 +304,29 @@ test("channel support gates Twilio SMS cleanly for Phase 3", () => {
   assert.equal(isChannelSupported("email"), true);
   assert.equal(isChannelSupported("sms"), false);
 });
+
+test("template and campaign thumbnail routes allow SAMEORIGIN iframe framing", async () => {
+  const { default: nextConfig } = (await import(
+    new URL("../next.config.mjs", import.meta.url).href
+  )) as {
+    default: {
+      headers: () => Promise<
+        { source: string; headers: { key: string; value: string }[] }[]
+      >;
+    };
+  };
+  const rules = await nextConfig.headers();
+  for (const source of [
+    "/api/campaigns/:id/thumbnail",
+    "/api/templates/:id/thumbnail",
+  ]) {
+    const match = rules.find((rule) => rule.source === source);
+    assert.ok(match, `Missing header override for ${source}`);
+    assert.ok(
+      match.headers.some(
+        (h) => h.key === "X-Frame-Options" && h.value === "SAMEORIGIN",
+      ),
+      `${source} must set X-Frame-Options: SAMEORIGIN`,
+    );
+  }
+});
