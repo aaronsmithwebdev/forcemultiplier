@@ -1013,25 +1013,55 @@ export async function saveJourneyEmail(
 export async function applyTemplateToJourneyEmail(
   journeyId: string,
   emailId: string,
-  templateId: string,
+  source: { templateId?: string; campaignId?: string },
 ) {
-  const [email, template] = await Promise.all([
-    db.journeyEmail.findFirst({
-      where: { id: emailId, journeyId },
-      include: { version: { select: { status: true } } },
-    }),
-    db.emailTemplate.findUnique({ where: { id: templateId } }),
-  ]);
+  const email = await db.journeyEmail.findFirst({
+    where: { id: emailId, journeyId },
+    include: { version: { select: { status: true } } },
+  });
   if (!email) throw new AppError("Journey email not found.", 404);
   if (email.version.status !== "draft") {
     throw new AppError("Only draft journey emails can be modified.", 409);
   }
-  if (!template) throw new AppError("Email template not found.", 404);
 
-  return db.journeyEmail.update({
-    where: { id: email.id },
-    data: { content: template.content as Prisma.InputJsonValue },
-  });
+  if (source.templateId) {
+    const template = await db.emailTemplate.findUnique({
+      where: { id: source.templateId },
+    });
+    if (!template) throw new AppError("Email template not found.", 404);
+    return db.journeyEmail.update({
+      where: { id: email.id },
+      data: { content: template.content as Prisma.InputJsonValue },
+    });
+  }
+
+  if (source.campaignId) {
+    const campaign = await db.campaign.findUnique({
+      where: { id: source.campaignId },
+      select: {
+        content: true,
+        subject: true,
+        preheader: true,
+        footerId: true,
+      },
+    });
+    if (!campaign) throw new AppError("Campaign not found.", 404);
+    return db.journeyEmail.update({
+      where: { id: email.id },
+      data: {
+        content: campaign.content as Prisma.InputJsonValue,
+        footerId: campaign.footerId,
+        ...(!email.subject.trim() && campaign.subject.trim()
+          ? { subject: campaign.subject }
+          : {}),
+        ...(!email.preheader.trim() && campaign.preheader.trim()
+          ? { preheader: campaign.preheader }
+          : {}),
+      },
+    });
+  }
+
+  throw new AppError("Choose a template or campaign to copy.", 400);
 }
 
 export async function sendJourneyEmailTest(

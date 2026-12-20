@@ -24,6 +24,7 @@ import {
   useMergeTagPicker,
 } from "../merge-tag-picker";
 import { AiAssistantDrawer } from "../ai-assistant-drawer";
+import { DesignPickerModal, type DesignSelection } from "./design-picker-modal";
 
 type JourneyEmailDetail = {
   id: string;
@@ -42,8 +43,6 @@ type JourneyEmailDetail = {
   journey: { id: string; name: string; status: string };
   version: { id: string; versionNumber: number; status: string };
 };
-
-type TemplateOption = { id: string; name: string };
 
 export function JourneyEmailEditor({
   journeyId,
@@ -64,7 +63,7 @@ export function JourneyEmailEditor({
 
   const [detail, setDetail] = useState<JourneyEmailDetail | null>(null);
   const [footers, setFooters] = useState<FooterOption[]>([]);
-  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  const [designPickerOpen, setDesignPickerOpen] = useState(false);
   const [footerId, setFooterId] = useState<string | null>(null);
   const [changingFooter, setChangingFooter] = useState(false);
   const [footerRevision, setFooterRevision] = useState(0);
@@ -119,21 +118,18 @@ export function JourneyEmailEditor({
 
     async function mount() {
       try {
-        const [tags, emailRow, footerRows, templateRows]: [
+        const [tags, emailRow, footerRows]: [
           MergeTag[],
           JourneyEmailDetail,
           FooterOption[],
-          TemplateOption[],
         ] = await Promise.all([
           api("templates/merge-tags"),
           api(`journeys/${journeyId}/emails/${emailId}`),
           api("footers"),
-          api("templates"),
         ]);
         if (cancelled || !container.current) return;
         setDetail(emailRow);
         setFooters(footerRows);
-        setTemplates(templateRows);
         setFooterId(emailRow.footerId);
         setDesignContent(emailRow.content);
         setSubject(emailRow.subject);
@@ -286,26 +282,22 @@ export function JourneyEmailEditor({
     }
   }
 
-  async function handleApplyTemplate(templateId: string) {
-    if (!templateId || !isDraft) return;
-    if (
-      !window.confirm(
-        "Replace this email's body with the selected reusable template?",
-      )
-    )
-      return;
+  async function handleApplyDesign(selection: DesignSelection) {
+    if (!isDraft) return;
     setError("");
-    try {
-      await api(
-        `journeys/${journeyId}/emails/${emailId}/apply-template`,
-        "POST",
-        { templateId },
-      );
-      setFooterRevision((r) => r + 1);
-      setMessage("Template applied.");
-    } catch (cause) {
-      setError((cause as Error).message);
-    }
+    const payload =
+      selection.kind === "template"
+        ? { templateId: selection.id }
+        : { campaignId: selection.id };
+    await api(
+      `journeys/${journeyId}/emails/${emailId}/apply-template`,
+      "POST",
+      payload,
+    );
+    setFooterRevision((r) => r + 1);
+    setMessage(
+      `Loaded design from ${selection.kind === "template" ? "template" : "campaign"} "${selection.name}".`,
+    );
   }
 
   async function handlePreview() {
@@ -376,26 +368,10 @@ export function JourneyEmailEditor({
           </div>
         </div>
         <div className="journey-topbar-actions">
-          {isDraft && templates.length > 0 && (
-            <label className="journey-template-select">
-              <FileText size={14} />
-              <select
-                aria-label="Load template"
-                defaultValue=""
-                onChange={(e) => {
-                  const val = e.target.value;
-                  e.target.value = "";
-                  void handleApplyTemplate(val);
-                }}
-              >
-                <option value="">Load template...</option>
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {isDraft && (
+            <Button onClick={() => setDesignPickerOpen(true)}>
+              <FileText size={15} /> Templates &amp; campaigns
+            </Button>
           )}
           <Button onClick={() => void handlePreview()}>
             <Eye size={15} /> Preview
@@ -596,6 +572,12 @@ export function JourneyEmailEditor({
       <MergeTagPickerModal
         request={mergeTagRequest}
         onClose={closeMergeTagPicker}
+      />
+
+      <DesignPickerModal
+        open={designPickerOpen}
+        onClose={() => setDesignPickerOpen(false)}
+        onSelect={handleApplyDesign}
       />
     </div>
   );

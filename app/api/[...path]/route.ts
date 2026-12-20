@@ -179,6 +179,7 @@ import {
   restoreTemplateVersion,
   saveTemplate,
   templateMergeTags,
+  templateThumbnailHtml,
 } from "@/lib/email-templates";
 import {
   createFooter,
@@ -1253,6 +1254,18 @@ async function handle(
     }
     if (p[0] === "templates" && p[1]) {
       const id = templateId.parse(p[1]);
+      if (p[2] === "thumbnail" && p.length === 3 && method === "GET") {
+        // ponytail: Lazy rendering avoids stored files; cache previews if template lists grow large.
+        return new NextResponse(await templateThumbnailHtml(id), {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy":
+              "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; font-src https: data:; form-action 'none'; base-uri 'none'",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
       if (p[2] === "versions" && p.length === 3 && method === "GET")
         return json(await listTemplateVersions(id));
       if (p[2] === "versions" && p[3] && p.length === 4 && method === "GET")
@@ -2451,11 +2464,15 @@ async function handle(
         }
         if (p[4] === "apply-template" && p.length === 5 && method === "POST") {
           const data = z
-            .object({ templateId: z.string().min(1).max(64) })
+            .object({
+              templateId: z.string().min(1).max(64).optional(),
+              campaignId: z.string().min(1).max(64).optional(),
+            })
+            .refine((v) => Boolean(v.templateId) !== Boolean(v.campaignId), {
+              message: "Provide either templateId or campaignId.",
+            })
             .parse(await body(request));
-          return json(
-            await applyTemplateToJourneyEmail(id, emailId, data.templateId),
-          );
+          return json(await applyTemplateToJourneyEmail(id, emailId, data));
         }
       }
     }

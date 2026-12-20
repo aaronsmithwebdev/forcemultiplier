@@ -10,6 +10,7 @@ import {
   Clock,
   Edit3,
   FastForward,
+  FileText,
   GitBranch,
   LogOut,
   Mail,
@@ -31,6 +32,7 @@ import {
 import { api, Button, Loading, Notice } from "../common";
 import { ContactQueryBuilder } from "../query-builder";
 import { useDate } from "../time-zone";
+import { DesignPickerModal, type DesignSelection } from "./design-picker-modal";
 import type { QueryGroup } from "@/lib/query-builder";
 import { defaultTimeZone, timeZones } from "@/lib/time-zone";
 import type {
@@ -444,7 +446,9 @@ export function JourneyBuilder({
 
   // Quick email metadata editor for selected send_email step
   const [emailMeta, setEmailMeta] = useState<JourneyEmailMeta | null>(null);
-  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [designPickerStepId, setDesignPickerStepId] = useState<string | null>(
+    null,
+  );
   const [testRecipient, setTestRecipient] = useState(userEmail);
 
   // Enrollments & Results state
@@ -535,7 +539,6 @@ export function JourneyBuilder({
     selectedId !== "__trigger__" ? (stepMap.get(selectedId) ?? null) : null;
 
   useEffect(() => {
-    setSelectedTemplateId("");
     if (selectedStep?.type === "send_email") {
       setEmailMeta(emailsByStep.get(selectedStep.id) ?? null);
     } else {
@@ -666,12 +669,8 @@ export function JourneyBuilder({
     }
   }
 
-  async function applyTemplateToStep(
-    stepId: string,
-    templateId: string,
-    andOpen = false,
-  ) {
-    if (!templateId || !isDraft) return;
+  async function applyDesignToStep(stepId: string, selection: DesignSelection) {
+    if (!isDraft) return;
     setBusy("apply_template");
     setNotice(null);
     try {
@@ -683,24 +682,20 @@ export function JourneyBuilder({
         )?.id;
       }
       if (!targetEmailId) return;
+      const payload =
+        selection.kind === "template"
+          ? { templateId: selection.id }
+          : { campaignId: selection.id };
       await api(
         `journeys/${id}/emails/${targetEmailId}/apply-template`,
         "POST",
-        { templateId },
+        payload,
       );
-      const templateName =
-        options?.templates.find((t) => t.id === templateId)?.name || "Template";
-      setSelectedTemplateId("");
-      if (andOpen) {
-        router.push(`/journeys/${id}/emails/${targetEmailId}`);
-      } else {
-        setNotice({
-          kind: "ok",
-          text: `Loaded "${templateName}" into this email step.`,
-        });
-      }
-    } catch (e) {
-      setNotice({ kind: "error", text: (e as Error).message });
+      await loadJourney(journey?.selectedVersion?.id);
+      setNotice({
+        kind: "ok",
+        text: `Copied design from ${selection.kind === "template" ? "template" : "campaign"} "${selection.name}" into this email step.`,
+      });
     } finally {
       setBusy("");
     }
@@ -1896,53 +1891,26 @@ export function JourneyBuilder({
                         <Edit3 size={15} /> Design email in editor
                       </Button>
                       {isDraft && (
-                        <Button
-                          onClick={() =>
-                            void openEmailEditor(selectedStep.id, true)
-                          }
-                        >
-                          <Sparkles size={15} /> Build with AI Assistant
-                        </Button>
+                        <>
+                          <Button
+                            onClick={() =>
+                              setDesignPickerStepId(selectedStep.id)
+                            }
+                            disabled={Boolean(busy)}
+                          >
+                            <FileText size={15} /> Browse templates &amp;
+                            campaigns
+                          </Button>
+                          <Button
+                            onClick={() =>
+                              void openEmailEditor(selectedStep.id, true)
+                            }
+                          >
+                            <Sparkles size={15} /> Build with AI Assistant
+                          </Button>
+                        </>
                       )}
                     </div>
-
-                    {isDraft && (options?.templates?.length ?? 0) > 0 && (
-                      <label>
-                        Start from existing template
-                        <div className="journey-inline-action">
-                          <select
-                            value={selectedTemplateId}
-                            disabled={Boolean(busy)}
-                            onChange={(e) =>
-                              setSelectedTemplateId(e.target.value)
-                            }
-                          >
-                            <option value="">Choose a saved template...</option>
-                            {(options?.templates ?? []).map((tpl) => (
-                              <option key={tpl.id} value={tpl.id}>
-                                {tpl.name}
-                              </option>
-                            ))}
-                          </select>
-                          <Button
-                            disabled={!selectedTemplateId || Boolean(busy)}
-                            onClick={() =>
-                              void applyTemplateToStep(
-                                selectedStep.id,
-                                selectedTemplateId,
-                                false,
-                              )
-                            }
-                          >
-                            Apply
-                          </Button>
-                        </div>
-                        <small>
-                          Replaces this email&apos;s design with the selected
-                          template.
-                        </small>
-                      </label>
-                    )}
 
                     {emailMeta ? (
                       <>
@@ -3230,6 +3198,16 @@ export function JourneyBuilder({
           )}
         </div>
       )}
+      <DesignPickerModal
+        open={Boolean(designPickerStepId)}
+        busy={busy === "apply_template"}
+        onClose={() => setDesignPickerStepId(null)}
+        onSelect={async (selection) => {
+          if (designPickerStepId) {
+            await applyDesignToStep(designPickerStepId, selection);
+          }
+        }}
+      />
     </div>
   );
 }

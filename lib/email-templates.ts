@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
-import { createDefaultTemplateContent } from "@templatical/types";
+import {
+  createDefaultTemplateContent,
+  type TemplateContent,
+} from "@templatical/types";
 import { db } from "./db";
+import { renderEmailHtml } from "./campaign-email";
 import { recordContentRevision } from "./editor-revisions";
 import { AppError } from "./errors";
 import { mergeTagCatalog } from "./template-merge-tags";
@@ -53,6 +57,11 @@ export async function getTemplate(id: string) {
   });
   if (!template) throw new AppError("Email template not found.", 404);
   return template;
+}
+
+export async function templateThumbnailHtml(id: string) {
+  const template = await getTemplate(id);
+  return renderEmailHtml(template.content as unknown as TemplateContent);
 }
 
 export async function createTemplate(input: TemplateInput, userId: string) {
